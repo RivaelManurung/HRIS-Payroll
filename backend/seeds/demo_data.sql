@@ -32,13 +32,14 @@ BEGIN
     );
 
     INSERT INTO salary_structures (id, company_id, employee_external_id, base_salary, effective_start_date)
-    SELECT uuid_generate_v4(), cid, v.ext, v.salary, '2026-01-01'
+    SELECT uuid_generate_v4(), cid, v.ext, v.salary, LEAST(COALESCE(j.join_date, DATE '2026-01-01'), DATE '2026-01-01')
     FROM (VALUES
         ('EMP-ADM-01', 25000000), ('EMP-HR-01', 18000000), ('EMP-FIN-01', 22000000), ('EMP-SUP-01', 20000000),
         ('EMP-001', 12000000), ('EMP-002', 9500000), ('EMP-003', 8500000), ('EMP-004', 10000000),
         ('EMP-005', 11000000), ('EMP-006', 8000000), ('EMP-007', 7500000), ('EMP-008', 7000000),
         ('EMP-009', 8500000), ('EMP-010', 6500000)
     ) AS v(ext, salary)
+    LEFT JOIN (SELECT DISTINCT employee_external_id, join_date FROM employee_snapshots WHERE company_id = cid AND period_id IS NULL) j ON j.employee_external_id = v.ext
     WHERE NOT EXISTS (SELECT 1 FROM salary_structures s WHERE s.company_id = cid AND s.employee_external_id = v.ext);
 
     INSERT INTO supervisor_mappings (id, company_id, employee_external_id, supervisor_external_id)

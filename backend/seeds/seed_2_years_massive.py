@@ -193,6 +193,8 @@ def main():
 
     sql_lines = []
     sql_lines.append("BEGIN;")
+    # Historical attendance is loaded under periods that are already paid, which the lock trigger would refuse.
+    sql_lines.append("ALTER TABLE attendance_records DISABLE TRIGGER trg_attendance_period_guard;")
     sql_lines.append("SET client_encoding = 'UTF8';")
 
     # 1. Update company profile (npwp strictly <= 16 chars)
@@ -601,16 +603,28 @@ def main():
         ) ON CONFLICT (id) DO NOTHING;
         """)
 
+        sql_lines.append(f"""
+        INSERT INTO loan_ledger (loan_id, kind, component, amount, value_date)
+        SELECT '{loan_id}', 'disbursement', 'principal', {principal}, DATE '2025-02-01'
+        WHERE NOT EXISTS (SELECT 1 FROM loan_ledger WHERE loan_id = '{loan_id}' AND kind = 'disbursement');
+        """)
+
         for m in range(1, tenor + 1):
             inst_id = f"25260000-{i:04d}-0000-0003-{m:012d}"
             inst_date = date(2025, 1 + m, 25)
             stat = "deducted" if inst_date < date(2026, 11, 1) else "scheduled"
             sql_lines.append(f"""
             INSERT INTO loan_installments (
-                id, loan_id, seq, due_month, amount, status
+                id, loan_id, seq, due_month, amount, status, principal_amount, interest_amount
             ) VALUES (
-                '{inst_id}', '{loan_id}', {m}, '{inst_date}', {monthly_inst}, '{stat}'
+                '{inst_id}', '{loan_id}', {m}, '{inst_date}', {monthly_inst}, '{stat}', {monthly_inst}, 0
             ) ON CONFLICT (id) DO NOTHING;
+            """)
+            if stat == "deducted":
+                sql_lines.append(f"""
+            INSERT INTO loan_ledger (loan_id, kind, component, amount, value_date)
+            VALUES ('{loan_id}', 'payment', 'principal', {monthly_inst}, DATE '{inst_date}')
+            ON CONFLICT DO NOTHING;
             """)
 
     # 8. Industrial Relations: Discipline & Bipartite
@@ -810,6 +824,7 @@ def main():
     if audit_values:
         sql_lines.append(f"INSERT INTO audit_logs (user_id, action, entity_type, entity_id, changes_json, ip_address, created_at) VALUES {','.join(audit_values)};")
 
+    sql_lines.append("ALTER TABLE attendance_records ENABLE TRIGGER trg_attendance_period_guard;")
     sql_lines.append("COMMIT;")
 
     sql_path = "backend/seeds/massive_2_years.sql"
