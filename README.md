@@ -30,8 +30,8 @@ make dev
 
 ## 🔐 Demo Credentials
 
-All seeded accounts use password: `password123`, accepted only while the API runs with `DEMO_PASSWORD_LOGIN=true` (set by `start.sh`).
-On a real server set `APP_ENV=production` and a `JWT_SECRET` of at least 32 characters (the API refuses to start otherwise, and refuses `DEMO_PASSWORD_LOGIN` too), then have each user change their password.
+All seeded accounts use password `password123`, accepted only while the API runs with `DEMO_PASSWORD_LOGIN=true` (set by `start.sh`, development only).
+The seeded accounts also carry a well-known password hash. With `APP_ENV=production` the API refuses to start if `DEMO_PASSWORD_LOGIN` is on, if `JWT_SECRET` / `DATA_ENCRYPTION_KEY` are missing, short or the built-in development values, if `DATABASE_URL`, `APP_URL` or `CORS_ALLOWED_ORIGINS` are missing, or if any active user still has a weak password. See "Go-live" below.
 
 | Role | Email | External ID | Access Surface |
 | :--- | :--- | :--- | :--- |
@@ -43,12 +43,47 @@ On a real server set `APP_ENV=production` and a `JWT_SECRET` of at least 32 char
 
 ---
 
+## Database migrations
+
+All schema changes live in `backend/migrations/*.sql` and are applied by a runner that records each file (with a checksum) in `schema_migrations`, one transaction per file. An applied file that was edited afterwards makes the runner fail; add a new migration instead.
+
+```bash
+export DATABASE_URL="postgres://postgres:postgres@localhost:5432/payroll_db?sslmode=disable"
+make migrate                                  # = cd backend && go run ./cmd/migrate up
+cd backend && go run ./cmd/migrate status     # applied / pending / changed / missing
+cd backend && go run ./cmd/migrate baseline   # ONCE, on a database built by hand: record all files as applied without running them
+```
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push to `main` and every pull request.
+
+- **backend**: starts a Postgres 16 service with an empty `payroll_test` database, applies every migration through the runner (`go run ./cmd/migrate up`), then runs `go build`, `go vet`, `gofmt -l` and `go test ./...` serially. The job fails if any database test skipped because the database was missing.
+- **frontend**: `pnpm install --frozen-lockfile`, `tsc --noEmit`, `next lint`, `vitest run`, `pnpm build`.
+
+Locally, point `TEST_DATABASE_URL` at a database whose name ends in `_test`; tests skip otherwise and never touch `payroll_db`.
+
+Session and logging settings: `JWT_TTL` (Go duration, default `8h` in production and `24h` otherwise) sets the token lifetime; `POST /api/auth/logout` revokes the caller's earlier tokens. The API writes JSON logs (`log/slog`) with request id and user id, never request bodies or query strings.
+
+## Go-live checklist
+
+1. Back up the database (`pg_dump -Fc`), see `docs/ops/RUNBOOK.md`.
+2. Set `APP_ENV=production`, `APP_URL`, `CORS_ALLOWED_ORIGINS`, `DATABASE_URL`, `JWT_SECRET` (>= 32 chars), `DATA_ENCRYPTION_KEY` (exactly 32 chars); leave `DEMO_PASSWORD_LOGIN` unset. `.env.example` lists everything.
+3. `go run ./cmd/migrate up`, then create a real admin account with a strong password.
+4. `go run ./cmd/migrate harden-production` disables the seeded demo accounts that still use a weak password and ends their sessions.
+5. Start the API; `/health` (liveness) and `/ready` (database) must answer 200.
+
+`docker compose up --build` runs the same flow (postgres, one-shot `migrate`, backend, frontend) and refuses to start until the required variables are set.
+
+---
+
 ## 🏛️ System Architecture
 
 ```
 Sistem-payroll/
 ├── backend/                             # Golang 1.22+ Clean Architecture
-│   ├── cmd/api/main.go                  # Server entrypoint (Chi router, Postgres pool)
+│   ├── cmd/api/main.go                  # Server entrypoint (Chi router, Postgres pool, graceful shutdown)
+│   ├── cmd/migrate/main.go              # Migration runner + harden-production
 │   ├── internal/domain/                 # PURE business logic (Zero DB or framework deps)
 │   │   ├── payroll/                     # Pipeline: Base + Allowances - BPJS - PPh21 - Deductions
 │   │   ├── tax/                         # PPh 21: TER (Categories A, B, C) + December Art. 17
@@ -80,7 +115,7 @@ Sistem-payroll/
 │   │   │   └── team/                    # Supervisor additions: team approvals inbox & calendar
 │   │   └── login/page.tsx               # Login page with quick demo switcher
 │   └── src/components/ui/               # shadcn/ui primitives (Button, Card, Badge, Table, Tabs...)
-├── Makefile                             # Workflow targets: dev, test, build, migrate
+├── Makefile                             # Workflow targets: dev, test, build, migrate, migrate-status
 ├── start.sh                             # Single-command startup orchestration
 └── docker-compose.yml                   # Containerized stack
 ```

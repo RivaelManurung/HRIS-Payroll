@@ -1,0 +1,28 @@
+# dependencies and build output
+node_modules/
+.next/
+frontend/tsconfig.tsbuildinfo
+backend/bin/
+*.log
+coverage/
+
+# environment and secrets
+.env
+.env.*
+!.env.example
+password.txt
+*.pem
+*.key
+*.p12
+credentials*.json
+secrets/
+
+# database dumps and local data
+*.dump
+*.sql.gz
+*.bak
+dumps/
+
+# tooling
+.playwright-mcp/
+.DS_Store
