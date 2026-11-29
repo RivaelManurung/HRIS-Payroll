@@ -139,14 +139,14 @@ export default function PayrollProcessPage() {
     }
   };
 
-  const download = async (path: string, filename: string) => {
+  const download = async (path: string, filename: string, ext = "csv") => {
     if (!period) return;
     try {
       const blob = await apiFetch<Blob>(`/api/admin/payroll/periods/${period.id}/${path}`);
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${filename}_${period.name.replace(/\s+/g, "_")}.csv`;
+      a.download = `${filename}_${period.name.replace(/\s+/g, "_")}.${ext}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -246,8 +246,22 @@ export default function PayrollProcessPage() {
         <StatTile label="Total take home pay" value={formatRupiah(sum(items, "net_income"))} hint="Gaji bersih siap ditransfer" accent="amber" />
       </div>
 
+      <div className="no-print bg-card rounded-xl border border-border px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <span className="text-sm text-foreground">Rincian gaji seluruh karyawan di periode ini</span>
+        <div className="flex flex-wrap items-center gap-2">
+          {canExport && (
+            <Button size="sm" variant="outline" onClick={() => download("export?format=xlsx", "rincian-gaji", "xlsx")} className="h-9 text-sm">
+              Unduh Excel
+            </Button>
+          )}
+          <Button size="sm" variant="outline" onClick={() => window.print()} className="h-9 text-sm">
+            Cetak
+          </Button>
+        </div>
+      </div>
+
       {canExport && (
-        <div className="bg-card rounded-xl border border-border px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="no-print bg-card rounded-xl border border-border px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <span className="text-sm text-foreground">
             Berkas perbankan dan finansial {exportReady ? "" : "(tersedia setelah payroll disetujui)"}
           </span>

@@ -92,10 +92,17 @@ export default function PayrollItemDetailPage() {
   return (
     <div className="w-full space-y-4">
       <section className="rounded-xl border border-border bg-gradient-to-br from-primary/10 via-accent to-card px-6 py-5">
-        <h2 className="text-2xl font-semibold tracking-tight text-foreground">{data.name}</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {data.job_title || "-"} · {data.department || "-"} · {data.period} · {STATUS_LABEL[data.period_status] ?? data.period_status}
-        </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-2xl font-semibold tracking-tight text-foreground">{data.name}</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {data.job_title || "-"} · {data.department || "-"} · {data.period} · {STATUS_LABEL[data.period_status] ?? data.period_status}
+            </p>
+          </div>
+          <Button size="sm" variant="outline" className="no-print h-9 bg-card text-sm" onClick={() => window.print()}>
+            Cetak
+          </Button>
+        </div>
       </section>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

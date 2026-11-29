@@ -872,7 +872,7 @@ func (s *Server) HandleGetPeriodItems(w http.ResponseWriter, r *http.Request) {
 		FROM payroll_items pi
 		JOIN employee_snapshots es ON pi.employee_snapshot_id = es.id
 		JOIN payroll_runs pr ON pi.run_id = pr.id
-		WHERE pr.period_id = $1::uuid
+		WHERE pr.id = (SELECT id FROM payroll_runs WHERE period_id = $1::uuid ORDER BY run_at DESC LIMIT 1)
 		ORDER BY es.name ASC
 		LIMIT $2
 	`, periodID, maxPeriodItems)

@@ -137,6 +137,7 @@ func (s *Server) SetupRouter() http.Handler {
 			r.With(need(rbac.PayrollApprove)).Post("/payroll/periods/{id}/return", s.HandleReturnPeriod)
 
 			r.With(need(rbac.PayrollExport)).Get("/payroll/periods/{id}/export-bank", s.HandleExportBankCSV)
+			r.With(need(rbac.PayrollExport)).Get("/payroll/periods/{id}/export", s.HandleExportPayrollRegister)
 			r.With(need(rbac.PayrollExport)).Get("/payroll/periods/{id}/export-journal", s.HandleExportJournalCSV)
 
 			r.With(need(rbac.SettingsView)).Get("/settings", s.HandleGetSettings)
