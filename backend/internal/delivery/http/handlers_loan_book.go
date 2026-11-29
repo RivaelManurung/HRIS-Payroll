@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"sistem-payroll/backend/internal/domain/loan"
@@ -265,87 +264,6 @@ func pullLoanInstallments(tx *sql.Tx, periodID, companyID string, periodEnd time
 		changed += int(n)
 	}
 	return changed, nil
-}
-
-// settleLoanInstallments runs in the lock transaction. It spreads each employee's final payroll loan
-// deduction over their active loans, oldest first, and writes it to the ledger.
-func settleLoanInstallments(tx *sql.Tx, periodID string) error {
-	var periodEnd time.Time
-	var companyID string
-	if err := tx.QueryRow(`SELECT end_date, company_id::text FROM payroll_periods WHERE id = $1::uuid`, periodID).Scan(&periodEnd, &companyID); err != nil {
-		return err
-	}
-	type deduction struct {
-		employee string
-		amount   int64
-	}
-	var items []deduction
-	rows, err := tx.Query(`SELECT es.employee_external_id, pi.loan_deduction FROM payroll_items pi
-		JOIN employee_snapshots es ON es.id = pi.employee_snapshot_id
-		WHERE pi.loan_deduction > 0 AND pi.run_id = (SELECT id FROM payroll_runs WHERE period_id = $1::uuid ORDER BY run_at DESC LIMIT 1)`, periodID)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var d deduction
-		if err := rows.Scan(&d.employee, &d.amount); err != nil {
-			rows.Close()
-			return err
-		}
-		items = append(items, d)
-	}
-	rows.Close()
-
-	// Same lock a manual payment takes, in a fixed order, before any balance is read.
-	if _, err := tx.Exec(`SELECT id FROM loans WHERE company_id = $1 AND status = 'active' ORDER BY id FOR UPDATE`, companyID); err != nil {
-		return err
-	}
-
-	for _, d := range items {
-		var ids []string
-		lr, err := tx.Query(`SELECT id::text FROM loans WHERE company_id = $1 AND employee_external_id = $2 AND status = 'active' ORDER BY start_month, created_at`, companyID, d.employee)
-		if err != nil {
-			return err
-		}
-		for lr.Next() {
-			var id string
-			if err := lr.Scan(&id); err != nil {
-				lr.Close()
-				return err
-			}
-			ids = append(ids, id)
-		}
-		lr.Close()
-
-		remaining := d.amount
-		for _, id := range ids {
-			b, err := loadLoanBook(tx, id)
-			if err != nil {
-				return err
-			}
-			owedI, owedP := b.Owed(periodEnd)
-			i, p, pen, _ := loan.AllocateAll(owedI, owedP, b.Penalty(periodEnd), remaining)
-			remaining -= i + p + pen
-			for _, e := range []ledgerEntry{{Component: "principal", Amount: p}, {Component: "interest", Amount: i}, {Component: "penalty", Amount: pen}} {
-				e.Kind, e.Date, e.PeriodID = "payment", periodEnd, periodID
-				if err := writeLedger(tx, id, e); err != nil {
-					return err
-				}
-			}
-			if err := refreshInstallments(tx, id, periodID); err != nil {
-				return err
-			}
-		}
-		if remaining > 0 {
-			// Payroll already cut this from the employee; nothing is owed against it, so it is surfaced instead of vanishing.
-			if _, err := tx.Exec(`INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, changes_json)
-				VALUES (uuid_generate_v4(), NULL, 'LOAN_DEDUCTION_UNAPPLIED', 'PayrollPeriod', $1, $2)`, periodID,
-				fmt.Sprintf(`{"employee":%q,"deducted":%d,"unapplied":%d}`, d.employee, d.amount, remaining)); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // syncLoanInputs brings the DED_LOAN inputs of still-editable periods in line with a loan that has

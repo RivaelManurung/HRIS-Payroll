@@ -541,12 +541,17 @@ def main():
                 false, {dur}, '{reason}', 'approved', '{start_d} 08:00:00+07', '{start_d} 10:00:00+07'
             ) ON CONFLICT (id) DO NOTHING;
 
-            INSERT INTO leave_balance_ledgers (
-                id, company_id, employee_external_id, leave_type_id, transaction_type, amount, reference_id, notes, created_at
-            ) VALUES (
-                '{ledger_req_id}', '{COMPANY_ID}', '{emp['ext_id']}', '{ltype}', 'usage', -{dur}, '{req_id}', 'Pengambilan cuti: {reason}', '{start_d} 10:00:00+07'
-            ) ON CONFLICT (id) DO NOTHING;
             """)
+
+            # SICK has balance_mode 'unlimited' (migration 071): it never gets an accrual, so it must not get usage rows either.
+            if ltype == annual_leave_id:
+                sql_lines.append(f"""
+                INSERT INTO leave_balance_ledgers (
+                    id, company_id, employee_external_id, leave_type_id, transaction_type, amount, reference_id, notes, created_at
+                ) VALUES (
+                    '{ledger_req_id}', '{COMPANY_ID}', '{emp['ext_id']}', '{ltype}', 'usage', -{dur}, '{req_id}', 'Pengambilan cuti: {reason}', '{start_d} 10:00:00+07'
+                ) ON CONFLICT (id) DO NOTHING;
+                """)
 
     # 6. Overtime & Reimbursements (1,500+ requests)
     print("📝 Menghasilkan 1,500+ pengajuan lembur dan reimbursement...")

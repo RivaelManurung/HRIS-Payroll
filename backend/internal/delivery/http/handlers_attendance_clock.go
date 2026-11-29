@@ -3,7 +3,9 @@ package http
 import (
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -134,6 +136,16 @@ func (s *Server) HandlePortalClock(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Aksi tidak dikenal")
 		return
 	}
+	if wait, ok := s.allowClockAttempt(claims.CompanyID + ":" + claims.EmployeeExternalID); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Terlalu banyak percobaan absen. Tunggu sebentar lalu coba lagi.", "code": "RATE_LIMITED"})
+		return
+	}
+	body, err := readClockBody(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Data tidak valid")
+		return
+	}
 	plan, verdict, err := s.planClock(claims.CompanyID, claims.EmployeeExternalID, action)
 	if err != nil {
 		internalError(w, r, err)
@@ -148,11 +160,29 @@ func (s *Server) HandlePortalClock(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"message": clockMessage(action, rec), "replay": true, "record": rec})
 		return
 	}
-	if action == attendance.ActionIn {
-		s.commitClockIn(w, r, claims, plan, verdict)
+	locked, err := lockedPeriodName(s.DB, claims.CompanyID, plan.day.Date)
+	if err != nil {
+		internalError(w, r, err)
 		return
 	}
-	s.commitClockOut(w, r, claims, plan, verdict)
+	if locked != "" {
+		s.rejectClock(w, r, claims, action, plan, attendance.Verdict{Code: codePeriodLocked, Message: (&periodLockedError{Name: locked}).Error()})
+		return
+	}
+	ev, rej, err := s.assessEvidence(r, claims, plan, body)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if rej != nil {
+		s.failClock(w, r, claims, action, plan, ev, rej)
+		return
+	}
+	if action == attendance.ActionIn {
+		s.commitClockIn(w, r, claims, plan, verdict, ev)
+		return
+	}
+	s.commitClockOut(w, r, claims, plan, verdict, ev)
 }
 
 func clockMessage(action attendance.Action, rec *recordView) string {
@@ -171,10 +201,14 @@ func clockMessage(action attendance.Action, rec *recordView) string {
 func (s *Server) rejectClock(w http.ResponseWriter, r *http.Request, claims *auth.Claims, action attendance.Action, plan clockPlan, v attendance.Verdict) {
 	RecordAuditLog(s.DB, claims.UserID, "CLOCK_REJECTED", "Attendance", claims.EmployeeExternalID,
 		map[string]interface{}{"code": v.Code, "action": string(action), "work_date": plan.day.Date.Format(dateLayout), "at": plan.now.UTC().Format(time.RFC3339)}, r.RemoteAddr)
+	bare := &evidence{ip: r.RemoteAddr, ua: clientAgent(r), geo: attendance.GeofenceResult{Status: attendance.GeofenceDisabled}, device: attendance.DeviceResult{Status: attendance.DeviceStatusOff}}
+	if err := insertAttendanceEvent(s.DB, claims, "rejected", v.Code, plan, bare, ""); err != nil {
+		slog.Error("attendance event write failed", "code", v.Code, "error", err)
+	}
 	writeClockError(w, v, s.loadRecordView(claims.CompanyID, claims.EmployeeExternalID, plan.day.Date, plan.loc))
 }
 
-func (s *Server) commitClockIn(w http.ResponseWriter, r *http.Request, claims *auth.Claims, plan clockPlan, v attendance.Verdict) {
+func (s *Server) commitClockIn(w http.ResponseWriter, r *http.Request, claims *auth.Claims, plan clockPlan, v attendance.Verdict, ev *evidence) {
 	shift := plan.day.Shift
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -200,21 +234,33 @@ func (s *Server) commitClockIn(w http.ResponseWriter, r *http.Request, claims *a
 		internalError(w, r, err)
 		return
 	}
+	if err := recordClockHistory(tx, claims.CompanyID, claims.EmployeeExternalID, plan.day.Date, id, nil, claims.UserID); err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if !s.saveEvidence(w, r, tx, claims, attendance.ActionIn, "clock_in", plan, ev, id) {
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		internalError(w, r, err)
 		return
 	}
 	rec := s.loadRecordView(claims.CompanyID, claims.EmployeeExternalID, plan.day.Date, plan.loc)
-	writeJSON(w, http.StatusCreated, map[string]interface{}{"message": clockMessage(attendance.ActionIn, rec), "record": rec})
+	writeJSON(w, http.StatusCreated, map[string]interface{}{"message": clockMessage(attendance.ActionIn, rec), "record": rec, "evidence": evidenceView(ev)})
 }
 
-func (s *Server) commitClockOut(w http.ResponseWriter, r *http.Request, claims *auth.Claims, plan clockPlan, v attendance.Verdict) {
+func (s *Server) commitClockOut(w http.ResponseWriter, r *http.Request, claims *auth.Claims, plan clockPlan, v attendance.Verdict, ev *evidence) {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		internalError(w, r, err)
 		return
 	}
 	defer tx.Rollback()
+	_, prior, err := loadSnapshotTx(tx, claims.CompanyID, claims.EmployeeExternalID, plan.day.Date, true)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
 	var id string
 	err = tx.QueryRow(`UPDATE attendance_records SET clock_out = $4, early_leave_minutes = $5, updated_at = CURRENT_TIMESTAMP
 		WHERE company_id = $1 AND employee_external_id = $2 AND work_date = $3 AND clock_in IS NOT NULL AND clock_out IS NULL RETURNING id::text`,
@@ -232,12 +278,35 @@ func (s *Server) commitClockOut(w http.ResponseWriter, r *http.Request, claims *
 		internalError(w, r, err)
 		return
 	}
+	if err := recordClockHistory(tx, claims.CompanyID, claims.EmployeeExternalID, plan.day.Date, id, &prior, claims.UserID); err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if !s.saveEvidence(w, r, tx, claims, attendance.ActionOut, "clock_out", plan, ev, id) {
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		internalError(w, r, err)
 		return
 	}
 	rec := s.loadRecordView(claims.CompanyID, claims.EmployeeExternalID, plan.day.Date, plan.loc)
-	writeJSON(w, http.StatusOK, map[string]interface{}{"message": clockMessage(attendance.ActionOut, rec), "record": rec})
+	writeJSON(w, http.StatusOK, map[string]interface{}{"message": clockMessage(attendance.ActionOut, rec), "record": rec, "evidence": evidenceView(ev)})
+}
+
+// saveEvidence stores the evidence inside the clock transaction. A selfie that was claimed in the meantime aborts the
+// clock (the deferred rollback undoes the record) and is answered as a rejection.
+func (s *Server) saveEvidence(w http.ResponseWriter, r *http.Request, tx *sql.Tx, claims *auth.Claims, action attendance.Action, kind string, plan clockPlan, ev *evidence, recordID string) bool {
+	err := s.persistEvidenceTx(tx, r, claims, kind, plan, ev, recordID)
+	if err == nil {
+		return true
+	}
+	if errors.Is(err, errSelfieUnavailable) {
+		tx.Rollback()
+		s.failClock(w, r, claims, action, plan, ev, &clockRejection{http.StatusUnprocessableEntity, attendance.CodeSelfieInvalid, "Foto selfie tidak valid atau sudah kedaluwarsa. Ambil foto lagi."})
+		return false
+	}
+	internalError(w, r, err)
+	return false
 }
 
 // answerRace handles a concurrent request that won the write: the loser re-evaluates against the stored record, so a
@@ -315,6 +384,12 @@ func (s *Server) HandlePortalAttendanceToday(w http.ResponseWriter, r *http.Requ
 		"shift":       nil,
 		"window":      nil,
 	}
+	policy, err := s.evidencePolicyView(claims.CompanyID, claims.EmployeeExternalID)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	view["evidence"] = policy
 	if sh := effectiveShiftOf(day); sh != nil {
 		start, end := sh.Span(day.Date, plan.loc)
 		view["shift"] = map[string]interface{}{"name": sh.Name, "start": clockText(sh.StartMin), "end": clockText(sh.EndMin), "grace_minutes": sh.GraceMin, "overnight": sh.Overnight()}

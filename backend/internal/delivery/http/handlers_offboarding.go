@@ -105,7 +105,7 @@ func (s *Server) HandleGetOffboarding(w http.ResponseWriter, r *http.Request) {
 	}
 	var days float64
 	if err := scanOptional(s.DB.QueryRow(`SELECT COALESCE(SUM(amount), 0)::float8 FROM leave_balance_ledgers l JOIN leave_types lt ON lt.id = l.leave_type_id
-		WHERE l.company_id = $1 AND l.employee_external_id = $2 AND lt.is_paid`, claims.CompanyID, v.EmployeeID), &days); err != nil {
+		WHERE l.company_id = $1 AND l.employee_external_id = $2 AND lt.is_paid AND lt.balance_mode <> 'unlimited'`, claims.CompanyID, v.EmployeeID), &days); err != nil {
 		internalError(w, r, err)
 		return
 	}

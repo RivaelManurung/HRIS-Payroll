@@ -110,5 +110,8 @@ func requireReadyToAdvance(tx *sql.Tx, companyID, periodID string) error {
 	if err := requireFreshCalculation(tx, companyID, periodID); err != nil {
 		return err
 	}
-	return requireNoBlockingPay(tx, periodID)
+	if err := requireNoBlockingPay(tx, periodID); err != nil {
+		return err
+	}
+	return requireNoUnappliedLoanDeduction(tx, companyID, periodID)
 }

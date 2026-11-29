@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/lib/pq"
 	"sistem-payroll/backend/internal/domain/attendance"
 	"sistem-payroll/backend/internal/domain/overtime"
 	"sistem-payroll/backend/internal/infrastructure/auth"
@@ -87,6 +88,7 @@ func (s *Server) isWorkday(companyID string, date time.Time) (bool, error) {
 }
 
 type recordView struct {
+	ID         string `json:"id,omitempty"`
 	Date       string `json:"date"`
 	ClockIn    string `json:"clock_in"`
 	ClockOut   string `json:"clock_out"`
@@ -95,6 +97,9 @@ type recordView struct {
 	Worked     int    `json:"worked_minutes"`
 	Source     string `json:"source"`
 	Note       string `json:"note"`
+	// ReviewStatus and Flags come from the evidence checks; HR clears them through the review endpoint.
+	ReviewStatus string   `json:"review_status,omitempty"`
+	Flags        []string `json:"flags,omitempty"`
 }
 
 func recordFrom(date time.Time, in, out sql.NullTime, late, early int, source, note string, loc *time.Location) recordView {
@@ -120,7 +125,7 @@ func monthRange(month string) (time.Time, time.Time, bool) {
 }
 
 func (s *Server) queryRecords(companyID, ext string, from, to time.Time, loc *time.Location) []recordView {
-	rows, err := s.DB.Query(`SELECT work_date, clock_in, clock_out, late_minutes, early_leave_minutes, source, COALESCE(note, '')
+	rows, err := s.DB.Query(`SELECT id::text, work_date, clock_in, clock_out, late_minutes, early_leave_minutes, source, COALESCE(note, ''), review_status, flags
 		FROM attendance_records WHERE company_id = $1 AND employee_external_id = $2 AND work_date BETWEEN $3 AND $4 ORDER BY work_date DESC`, companyID, ext, from, to)
 	out := []recordView{}
 	if err != nil {
@@ -131,9 +136,12 @@ func (s *Server) queryRecords(companyID, ext string, from, to time.Time, loc *ti
 		var d time.Time
 		var in, outT sql.NullTime
 		var late, early int
-		var source, note string
-		if rows.Scan(&d, &in, &outT, &late, &early, &source, &note) == nil {
-			out = append(out, recordFrom(d, in, outT, late, early, source, note, loc))
+		var id, source, note, review string
+		var flags pq.StringArray
+		if rows.Scan(&id, &d, &in, &outT, &late, &early, &source, &note, &review, &flags) == nil {
+			v := recordFrom(d, in, outT, late, early, source, note, loc)
+			v.ID, v.ReviewStatus, v.Flags = id, review, flags
+			out = append(out, v)
 		}
 	}
 	return out
@@ -194,10 +202,18 @@ func (s *Server) HandlePortalAttendance(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	shift, _ := s.shiftFor(claims.CompanyID, claims.EmployeeExternalID, date, false)
+	_, maxDays := s.correctionEarliest(claims.CompanyID, date)
 	current := s.loadRecordView(claims.CompanyID, claims.EmployeeExternalID, date, loc)
+	summary, err := s.portalMonthSummary(claims, from, to)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"shift": shift, "today": current, "records": s.queryRecords(claims.CompanyID, claims.EmployeeExternalID, from, to, loc),
-		"marks": s.calendarMarks(claims.CompanyID, claims.EmployeeExternalID, from, to),
+		"summary":   summary,
+		"marks":     s.calendarMarks(claims.CompanyID, claims.EmployeeExternalID, from, to),
+		"work_date": date.Format(dateLayout), "correction_max_days_back": maxDays,
 	})
 }
 
@@ -317,7 +333,8 @@ func (s *Server) HandleAttendanceTrend(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// HandleCorrectAttendance lets HR fix or add a record. A reason is mandatory and the change is audited.
+// HandleCorrectAttendance lets HR fix or add a record of another employee. The reason is mandatory, the change is audited
+// and leaves a before/after history row. HR cannot correct themselves; that goes through a request someone else decides.
 func (s *Server) HandleCorrectAttendance(w http.ResponseWriter, r *http.Request) {
 	claims, _ := r.Context().Value(UserContextKey).(*auth.Claims)
 	var in struct {
@@ -327,13 +344,18 @@ func (s *Server) HandleCorrectAttendance(w http.ResponseWriter, r *http.Request)
 		ClockOut   string `json:"clock_out"`
 		Reason     string `json:"reason"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || strings.TrimSpace(in.Reason) == "" {
-		writeError(w, http.StatusBadRequest, "Data tidak valid. Alasan koreksi wajib diisi.")
+	reason := ""
+	if err := json.NewDecoder(r.Body).Decode(&in); err == nil {
+		reason = strings.TrimSpace(in.Reason)
+	}
+	if reasonLength(reason) < minCorrectionReason || reasonLength(reason) > maxCorrectionReason {
+		writeError(w, http.StatusBadRequest, "Data tidak valid. Alasan koreksi wajib diisi (minimal 10 karakter).")
 		return
 	}
 	loc := s.companyZone(claims.CompanyID)
+	today := businessDate(s.now(), loc)
 	date, err := time.Parse(dateLayout, in.Date)
-	if err != nil || date.After(businessDate(s.now(), loc)) {
+	if err != nil || date.After(today) {
 		writeError(w, http.StatusBadRequest, "Tanggal tidak valid atau di masa depan")
 		return
 	}
@@ -351,6 +373,10 @@ func (s *Server) HandleCorrectAttendance(w http.ResponseWriter, r *http.Request)
 		}
 		outMin = m
 	}
+	if in.EmployeeID == claims.EmployeeExternalID {
+		writeError(w, http.StatusForbidden, "Anda tidak dapat mengoreksi absensi Anda sendiri. Ajukan koreksi lewat portal agar diputuskan orang lain.")
+		return
+	}
 	var ok bool
 	if err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL AND is_active)`,
 		claims.CompanyID, in.EmployeeID), &ok); err != nil {
@@ -359,6 +385,10 @@ func (s *Server) HandleCorrectAttendance(w http.ResponseWriter, r *http.Request)
 	}
 	if !ok {
 		writeError(w, http.StatusBadRequest, "Karyawan aktif tidak ditemukan")
+		return
+	}
+	if earliest, days := s.correctionEarliest(claims.CompanyID, today); date.Before(earliest) {
+		writeCorrectionWindow(w, days)
 		return
 	}
 	shift, err := s.shiftForCorrection(claims.CompanyID, in.EmployeeID, date)
@@ -370,22 +400,10 @@ func (s *Server) HandleCorrectAttendance(w http.ResponseWriter, r *http.Request)
 		internalError(w, r, err)
 		return
 	}
-	start, end := shift.Span(date, loc)
-	y, m, d := date.Date()
-	clockIn := time.Date(y, m, d, inMin/60, inMin%60, 0, 0, loc)
-	var out interface{}
-	early := 0
-	if outMin >= 0 {
-		clockOut := time.Date(y, m, d, outMin/60, outMin%60, 0, 0, loc)
-		if clockOut.Before(clockIn) && shift.Overnight() {
-			clockOut = clockOut.AddDate(0, 0, 1)
-		}
-		if clockOut.Before(clockIn) {
-			writeError(w, http.StatusBadRequest, "Jam pulang lebih awal dari jam masuk")
-			return
-		}
-		out = clockOut
-		early = attendance.EarlyAt(clockOut, end)
+	clockIn, clockOut, problem := clockInstants(date, inMin, outMin, shift, loc)
+	if problem != "" {
+		writeError(w, http.StatusBadRequest, problem)
+		return
 	}
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -393,20 +411,18 @@ func (s *Server) HandleCorrectAttendance(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`
-		INSERT INTO attendance_records (company_id, employee_external_id, work_date, clock_in, clock_out, late_minutes, early_leave_minutes, source, note, corrected_by,
-			shift_id, shift_start_min, shift_end_min, shift_grace_min)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'correction', $8, $9, NULLIF($10, '')::uuid, $11, $12, $13)
-		ON CONFLICT (company_id, employee_external_id, work_date) DO UPDATE SET clock_in = EXCLUDED.clock_in, clock_out = EXCLUDED.clock_out,
-			late_minutes = EXCLUDED.late_minutes, early_leave_minutes = EXCLUDED.early_leave_minutes, source = 'correction', note = EXCLUDED.note,
-			corrected_by = EXCLUDED.corrected_by, shift_id = EXCLUDED.shift_id, shift_start_min = EXCLUDED.shift_start_min,
-			shift_end_min = EXCLUDED.shift_end_min, shift_grace_min = EXCLUDED.shift_grace_min, updated_at = CURRENT_TIMESTAMP`,
-		claims.CompanyID, in.EmployeeID, date, clockIn, out, attendance.LateAt(clockIn, start, shift.GraceMin), early, strings.TrimSpace(in.Reason), claims.UserID,
-		shift.ID, shift.StartMin, shift.EndMin, shift.GraceMin); err != nil {
+	_, err = writeCorrection(tx, correctionWrite{CompanyID: claims.CompanyID, Ext: in.EmployeeID, Date: date, ClockIn: clockIn, ClockOut: clockOut,
+		Shift: shift, Loc: loc, Note: reason, ActorID: claims.UserID, Kind: historyKindHRCorrected, IP: r.RemoteAddr, Now: s.now()})
+	var locked *periodLockedError
+	if errors.As(err, &locked) {
+		writePeriodLocked(w, locked)
+		return
+	}
+	if err != nil {
 		internalError(w, r, err)
 		return
 	}
-	if err := RecordAuditLogTx(tx, claims.UserID, "CORRECT_ATTENDANCE", "Employee", in.EmployeeID, map[string]interface{}{"date": in.Date, "reason": strings.TrimSpace(in.Reason)}, r.RemoteAddr); err != nil {
+	if err := RecordAuditLogTx(tx, claims.UserID, "CORRECT_ATTENDANCE", "Employee", in.EmployeeID, map[string]interface{}{"date": in.Date, "reason": reason}, r.RemoteAddr); err != nil {
 		internalError(w, r, err)
 		return
 	}

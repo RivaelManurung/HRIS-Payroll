@@ -5,6 +5,7 @@
 //	go run ./cmd/migrate baseline          (database built by hand: record files as applied without running them)
 //	go run ./cmd/migrate harden-production [-force]
 //	go run ./cmd/migrate encrypt-legacy-pii [-apply]   (dry-run unless -apply; see docs/ops/RUNBOOK.md)
+//	go run ./cmd/migrate purge-attendance-evidence [-apply]   (dry-run unless -apply; see docs/ops/ATTENDANCE_PRIVACY.md)
 //
 // DATABASE_URL is required; there is deliberately no default so a command never lands on the wrong database.
 package main
@@ -19,6 +20,7 @@ import (
 
 	_ "github.com/lib/pq"
 	"sistem-payroll/backend/internal/infrastructure/dbmigrate"
+	"sistem-payroll/backend/internal/infrastructure/evidencepurge"
 	"sistem-payroll/backend/internal/infrastructure/hardening"
 	"sistem-payroll/backend/internal/infrastructure/piimigrate"
 )
@@ -102,6 +104,24 @@ func main() {
 		default:
 			fmt.Printf("DRY-RUN: %d nilai akan dienkripsi; jalankan lagi dengan -apply setelah mencadangkan database\n", pending)
 		}
+	case "purge-attendance-evidence":
+		dirPath := os.Getenv("ATTENDANCE_STORAGE_DIR")
+		if dirPath == "" {
+			dirPath = "storage/attendance"
+		}
+		results, err := evidencepurge.Run(ctx, db, evidencepurge.Options{Apply: *apply, StorageDir: dirPath})
+		check(err)
+		events, selfies := 0, 0
+		for _, r := range results {
+			fmt.Printf("%s masa-simpan=%d hari bukti-absen=%d selfie=%d berkas-dihapus=%d\n", r.CompanyID, r.RetentionDays, r.Events, r.Selfies, r.FilesRemoved)
+			events += r.Events
+			selfies += r.Selfies
+		}
+		if *apply {
+			fmt.Printf("%d bukti absen dikosongkan, %d selfie dihapus\n", events, selfies)
+		} else {
+			fmt.Printf("DRY-RUN: %d bukti absen dan %d selfie akan dihapus; jalankan lagi dengan --apply\n", events, selfies)
+		}
 	default:
 		usage()
 	}
@@ -128,6 +148,6 @@ func fatal(format string, a ...any) {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "pemakaian: migrate <status|up|baseline|harden-production|encrypt-legacy-pii> [-dir migrations] [-force] [-apply]")
+	fmt.Fprintln(os.Stderr, "pemakaian: migrate <status|up|baseline|harden-production|encrypt-legacy-pii|purge-attendance-evidence> [-dir migrations] [-force] [-apply]")
 	os.Exit(2)
 }

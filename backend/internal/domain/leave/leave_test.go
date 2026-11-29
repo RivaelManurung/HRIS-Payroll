@@ -135,3 +135,67 @@ func TestValidateLeaveType(t *testing.T) {
 		t.Errorf("the code is only checked when creating: %v", err)
 	}
 }
+
+func TestCheckBalance(t *testing.T) {
+	paid := leave.BalancePolicy{IsPaid: true, Mode: leave.ModeAccrual}
+	negative := leave.BalancePolicy{IsPaid: true, Mode: leave.ModeAccrual, AllowNegative: true, MaxNegative: 3}
+	unlimited := leave.BalancePolicy{IsPaid: true, Mode: leave.ModeUnlimited}
+	unpaid := leave.BalancePolicy{IsPaid: false, Mode: leave.ModeAccrual}
+	cases := []struct {
+		name    string
+		p       leave.BalancePolicy
+		balance float64
+		days    float64
+		wantErr bool
+	}{
+		{"enough balance", paid, 5, 5, false},
+		{"empty balance is refused", paid, 0, 1, true},
+		{"over the balance is refused", paid, 2, 3, true},
+		{"negative allowed down to the limit", negative, 1, 4, false},
+		{"negative refused beyond the limit", negative, 1, 4.5, true},
+		{"already negative, still within the limit", negative, -2, 1, false},
+		{"already at the limit", negative, -3, 0.5, true},
+		{"unlimited ignores the balance", unlimited, 0, 14, false},
+		{"unlimited ignores a negative balance", unlimited, -70, 3, false},
+		{"unpaid ignores the balance", unpaid, 0, 5, false},
+		{"zero days refused", paid, 5, 0, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := leave.CheckBalance(c.p, c.balance, c.days)
+			if (err != nil) != c.wantErr {
+				t.Errorf("err=%v wantErr=%v", err, c.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateLeaveTypeBalancePolicy(t *testing.T) {
+	base := leave.LeaveTypeInput{Code: "STUDY", Name: "Cuti Belajar", MaxConsecutiveDays: 10, Gender: "all", BalanceMode: leave.ModeAccrual}
+	for name, mutate := range map[string]func(*leave.LeaveTypeInput){
+		"unknown mode":               func(i *leave.LeaveTypeInput) { i.BalanceMode = "tracked" },
+		"limit without permission":   func(i *leave.LeaveTypeInput) { i.MaxNegative = 2 },
+		"permission without a limit": func(i *leave.LeaveTypeInput) { i.AllowNegative = true },
+		"negative limit":             func(i *leave.LeaveTypeInput) { i.AllowNegative, i.MaxNegative = true, -1 },
+		"limit over 365":             func(i *leave.LeaveTypeInput) { i.AllowNegative, i.MaxNegative = true, 400 },
+		"unlimited type allowing minus": func(i *leave.LeaveTypeInput) {
+			i.BalanceMode, i.AllowNegative, i.MaxNegative = leave.ModeUnlimited, true, 2
+		},
+	} {
+		in := base
+		mutate(&in)
+		if in.Validate(true) == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+	good := base
+	good.AllowNegative, good.MaxNegative = true, 2.5
+	if err := good.Validate(true); err != nil {
+		t.Errorf("a valid negative policy was refused: %v", err)
+	}
+	empty := base
+	empty.BalanceMode = ""
+	if err := empty.Validate(true); err != nil || empty.BalanceMode != leave.ModeAccrual {
+		t.Errorf("an omitted mode means accrual: %q %v", empty.BalanceMode, err)
+	}
+}

@@ -4,7 +4,9 @@ import { useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { format } from "date-fns";
 import { toast } from "sonner";
-import { apiFetch } from "@/lib/api";
+import { ApiError, apiFetch } from "@/lib/api";
+import { MIN_REASON, correctionErrorTitle } from "@/lib/attendance-corrections";
+import { friendlyMessage } from "@/lib/error-message";
 import { DatePicker } from "@/components/app/date-picker";
 import { Field, FormError } from "@/components/app/forms/form-parts";
 import { Button } from "@/components/ui/button";
@@ -27,17 +29,18 @@ export default function CorrectAttendancePage() {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!reason.trim()) return setError("Alasan koreksi wajib diisi.");
+    if (reason.trim().length < MIN_REASON) return setError(`Alasan koreksi wajib diisi, minimal ${MIN_REASON} karakter.`);
     setSubmitting(true);
     try {
       await apiFetch("/api/admin/attendance/records", {
         method: "PUT",
-        body: JSON.stringify({ employee_external_id: id, work_date: date, clock_in: clockIn, clock_out: clockOut, reason }),
+        body: JSON.stringify({ employee_external_id: id, work_date: date, clock_in: clockIn, clock_out: clockOut, reason: reason.trim() }),
       });
       toast.success("Koreksi kehadiran disimpan");
       router.push(back);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Gagal menyimpan koreksi");
+      const title = err instanceof ApiError ? correctionErrorTitle(err.code) : null;
+      setError(title ? `${title}. ${friendlyMessage(err)}` : friendlyMessage(err, "Gagal menyimpan koreksi"));
       setSubmitting(false);
     }
   };
@@ -45,6 +48,7 @@ export default function CorrectAttendancePage() {
   return (
     <form onSubmit={submit} noValidate className="w-full space-y-4">
       <h2 className="text-xl font-semibold tracking-tight text-foreground">Koreksi Kehadiran {id}</h2>
+      <p className="text-sm text-muted-foreground">Koreksi langsung berlaku, tercatat di riwayat, dan hanya dapat dilakukan sampai batas mundur yang diatur perusahaan. Koreksi absensi Anda sendiri harus diajukan lewat portal. Periode payroll yang sudah dikunci tidak dapat dikoreksi.</p>
       <Card>
         <CardContent className="p-5 grid grid-cols-1 md:grid-cols-3 gap-5">
           <Field id="c-date" label="Tanggal"><DatePicker id="c-date" value={date} onChange={setDate} /></Field>

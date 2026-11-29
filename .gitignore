@@ -26,3 +26,6 @@ dumps/
 # tooling
 .playwright-mcp/
 .DS_Store
+
+# private attendance selfies
+backend/storage/

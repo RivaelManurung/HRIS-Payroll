@@ -119,11 +119,10 @@ func loanInputCount(e *env, loanID string) (n int) {
 }
 
 // FIN-05: a change to the loan after the sync must not leave a stale DED_LOAN input behind.
-func TestPaymentRemovesStaleLoanInputAndLockReportsUnappliedExcess(t *testing.T) {
+func TestPaymentRemovesStaleLoanInput(t *testing.T) {
 	e := newEnv(t)
 	setupInputs(t, e)
 	e.db.Exec(`DELETE FROM company_settings`)
-	purgeExec(e, `DELETE FROM audit_logs WHERE action = 'LOAN_DEDUCTION_UNAPPLIED'`)
 	id := newLoan(t, e, 1200000, 4)
 	syncAndCalculate(t, e)
 	if loanInputCount(e, id) != 1 {
@@ -134,23 +133,6 @@ func TestPaymentRemovesStaleLoanInputAndLockReportsUnappliedExcess(t *testing.T)
 	}
 	if loanInputCount(e, id) != 0 {
 		t.Error("the DED_LOAN input outlived the payment that covered it")
-	}
-	// Payroll was calculated before the payment, so the item still carries the old deduction.
-	// The stale-calculation gate (FIN-11) now refuses this lock; clearing the stamp reproduces a period approved before
-	// the gate existed, which is the case the settle step still has to report.
-	e.db.Exec(`UPDATE payroll_periods SET status = 'approved', inputs_changed_at = NULL WHERE id = $1`, inputPeriod)
-	if code, out := e.call(hr, "POST", "/api/admin/payroll/periods/"+inputPeriod+"/lock", nil); code != http.StatusOK {
-		t.Fatalf("lock: %d %v", code, out)
-	}
-	var n int
-	e.db.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE action = 'LOAN_DEDUCTION_UNAPPLIED' AND entity_id = $1`, inputPeriod).Scan(&n)
-	if n != 1 {
-		t.Errorf("unapplied deduction warnings = %d want 1", n)
-	}
-	var paid int64
-	e.db.QueryRow(`SELECT COALESCE(SUM(amount), 0) FROM loan_ledger WHERE loan_id = $1 AND kind = 'payment' AND component = 'principal'`, id).Scan(&paid)
-	if paid != 300000 {
-		t.Errorf("principal paid = %d, the excess must not be booked twice", paid)
 	}
 }
 

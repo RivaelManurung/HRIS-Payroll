@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { MoneyInput } from "@/components/ui/money-input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
@@ -16,13 +17,14 @@ interface Definition {
   key: string;
   label: string;
   group: string;
-  type: "int" | "bool" | "decimal" | "money" | "text" | "enum";
+  type: "int" | "bool" | "decimal" | "money" | "text" | "enum" | "longtext";
   unit?: string;
   default: number | boolean | string;
   min: number;
   max: number;
   help?: string;
   options?: Array<{ value: string; label: string }>;
+  legal?: boolean;
 }
 
 type Values = Record<string, number | boolean | string>;
@@ -30,6 +32,7 @@ type Values = Record<string, number | boolean | string>;
 interface Response {
   definitions: Definition[];
   values: Values;
+  warnings?: Array<{ key: string; message: string }>;
 }
 
 const GROUP_ORDER = ["Payroll", "BPJS", "Pajak", "Lembur", "Kehadiran", "THR", "Pinjaman", "Kontrak", "Hubungan industrial"];
@@ -40,6 +43,7 @@ export function ParametersTab() {
   const [saved, setSaved] = useState<Values>({});
   const [draft, setDraft] = useState<Values>({});
   const [saving, setSaving] = useState(false);
+  const [warnings, setWarnings] = useState<Array<{ key: string; message: string }>>([]);
 
   const load = useCallback(async () => {
     try {
@@ -47,6 +51,7 @@ export function ParametersTab() {
       setDefs(res.definitions);
       setSaved(res.values);
       setDraft(res.values);
+      setWarnings(res.warnings ?? []);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Gagal memuat parameter");
     }
@@ -95,6 +100,7 @@ export function ParametersTab() {
         <Label htmlFor={d.key} className="text-xs font-medium text-foreground">
           {d.label}
           {d.unit ? <span className="ml-1 text-xs font-normal text-muted-foreground">({d.unit})</span> : null}
+          {d.legal ? <span className="ml-1 text-[10px] font-normal text-muted-foreground">(maksimum {d.max} sesuai hukum)</span> : null}
         </Label>
         {d.type === "money" ? (
           <MoneyInput
@@ -110,6 +116,21 @@ export function ParametersTab() {
             <SelectTrigger id={d.key} className="bg-card"><SelectValue /></SelectTrigger>
             <SelectContent>{d.options?.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent>
           </Select>
+        ) : d.type === "longtext" ? (
+          <>
+            <Textarea
+              id={d.key}
+              rows={8}
+              maxLength={d.max}
+              disabled={!canEdit}
+              className="bg-card text-xs"
+              value={typeof value === "string" ? value : ""}
+              onChange={(e) => setValue(d.key, e.target.value)}
+            />
+            <p className={`text-[11px] ${typeof value === "string" && value.trim().length < d.min ? "text-destructive" : "text-muted-foreground"}`}>
+              {typeof value === "string" ? value.trim().length : 0} / {d.max} karakter (minimal {d.min})
+            </p>
+          </>
         ) : d.type === "text" ? (
           <Input
             id={d.key}
@@ -140,6 +161,14 @@ export function ParametersTab() {
 
   return (
     <div className="space-y-6">
+      {warnings.length > 0 && (
+        <div role="alert" className="rounded-xl border border-warning/30 bg-warning/10 p-4 text-xs text-foreground">
+          <p className="font-semibold">Nilai tersimpan melebihi batas hukum</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4">
+            {warnings.map((w) => <li key={w.key}>{w.message} Simpan ulang nilai yang sah untuk menghilangkan peringatan ini.</li>)}
+          </ul>
+        </div>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {groups.map(([group, items]) => (
           <Card key={group} className="rounded-xl border-border shadow-sm flex flex-col justify-between">

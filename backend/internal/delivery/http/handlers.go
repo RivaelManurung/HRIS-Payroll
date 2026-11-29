@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/lib/pq"
+	"sistem-payroll/backend/internal/domain/attendance"
 	"sistem-payroll/backend/internal/domain/leave"
 	"sistem-payroll/backend/internal/domain/loan"
 	"sistem-payroll/backend/internal/domain/payroll"
@@ -39,6 +40,11 @@ type Server struct {
 	loginLimiter *attemptLimiter
 	// Clock overrides the current time for attendance guards; nil means time.Now. Only tests set it.
 	Clock func() time.Time
+	// StorageDir is the private folder for attendance selfies (ATTENDANCE_STORAGE_DIR); it must never be served statically.
+	StorageDir string
+	// ClockAttemptsPerMinute caps clock attempts per employee; zero means the default of 10.
+	ClockAttemptsPerMinute int
+	clockLimiter           *attemptLimiter
 }
 
 func NewServer(db *sql.DB) *Server {
@@ -47,6 +53,8 @@ func NewServer(db *sql.DB) *Server {
 		TrustedProxies: parseProxyList(os.Getenv("TRUSTED_PROXIES")),
 		CORSOrigins:    corsOriginsFromEnv(),
 		loginLimiter:   newAttemptLimiter(),
+		StorageDir:     envOr("ATTENDANCE_STORAGE_DIR", "storage/attendance"),
+		clockLimiter:   newWindowLimiter(time.Minute),
 	}
 }
 
@@ -630,11 +638,21 @@ func (s *Server) HandleCalculatePayroll(w http.ResponseWriter, r *http.Request) 
 	settingsCfg := rules.Settings
 	absenceEnabled, _ := settingsCfg["attendance.absence_deduction_enabled"].(bool)
 	loanCapPercent := num(settingsCfg, "loan.max_deduction_percent")
-	if absenceEnabled {
+	loanCredits, err := loadOpenLoanCredits(tx, claims.CompanyID, apStart)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	integration := attendanceIntegrationOn(settingsCfg)
+	if absenceEnabled || integration {
 		for year := apStart.Year(); year <= apEnd.Year(); year++ {
 			n, err := holidayCountForYear(tx, claims.CompanyID, year)
 			if err != nil {
 				internalError(w, r, err)
+				return
+			}
+			if n == 0 && !absenceEnabled {
+				writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf("Kalender libur tahun %d belum diisi. Aturan payroll absensi akan menghitung hari libur sebagai hari kerja. Isi kalender di menu Kehadiran > Kalender libur, atau matikan pengaturan Absensi memengaruhi payroll.", year))
 				return
 			}
 			if n == 0 {
@@ -724,6 +742,13 @@ func (s *Server) HandleCalculatePayroll(w http.ResponseWriter, r *http.Request) 
 		bonusAmt += earn
 		otherDed += deduct
 		unpaidDays := inputs.UnpaidLeave[emp.extID] + inputs.Absent[emp.extID]
+		var attSnap *attendance.PayrollSnapshot
+		if inputs.AttendanceOn {
+			snap := attendance.BuildPayroll(inputs.AttendanceRules, inputs.Attendance[emp.extID], salaries[emp.extID],
+				divisorOrDefault(rules.UnpaidLeaveDivisor), absenceEnabled)
+			attSnap = &snap
+			otherDed += snap.DeductionTotal
+		}
 
 		input := payroll.EmployeeInput{
 			EmployeeExternalID:      emp.extID,
@@ -733,7 +758,7 @@ func (s *Server) HandleCalculatePayroll(w http.ResponseWriter, r *http.Request) 
 			Month:                   periodMonth,
 			IsDecemberOrLeaver:      isDec,
 			BaseSalary:              salaries[emp.extID],
-			Allowances:              allowances[emp.extID],
+			Allowances:              withAttendanceAllowance(allowances[emp.extID], attSnap),
 			OvertimeAmount:          overtimeAmt,
 			BonusAmount:             bonusAmt,
 			KpiBonusAmount:          kpiBonusAmt,
@@ -763,6 +788,8 @@ func (s *Server) HandleCalculatePayroll(w http.ResponseWriter, r *http.Request) 
 				}
 			}
 		}
+		payroll.ApplyLoanCredit(&res, loanCredits[emp.extID])
+		res.Attendance = attSnap
 		if isDec && prev.Months < 11 {
 			res.Anomalies = append(res.Anomalies, payroll.AnomalyFlag{
 				Code:        "DECEMBER_PARTIAL_HISTORY",
@@ -1201,11 +1228,12 @@ func (s *Server) HandlePortalLeaveBalance(w http.ResponseWriter, r *http.Request
 	claims, _ := r.Context().Value(UserContextKey).(*auth.Claims)
 
 	rows, err := s.DB.Query(`
-		SELECT lt.id, lt.code, lt.name, COALESCE(SUM(lbl.amount), 0), COALESCE(lt.requires_attachment, FALSE), COALESCE(lt.half_day_allowed, FALSE)
+		SELECT lt.id, lt.code, lt.name, COALESCE(SUM(lbl.amount), 0), COALESCE(lt.requires_attachment, FALSE), COALESCE(lt.half_day_allowed, FALSE),
+		       lt.balance_mode, lt.allow_negative, lt.max_negative::float8
 		FROM leave_types lt
 		LEFT JOIN leave_balance_ledgers lbl ON lt.id = lbl.leave_type_id AND lbl.employee_external_id = $1
 		WHERE lt.company_id = $2 AND lt.is_active
-		GROUP BY lt.id, lt.code, lt.name, lt.requires_attachment, lt.half_day_allowed
+		GROUP BY lt.id, lt.code, lt.name, lt.requires_attachment, lt.half_day_allowed, lt.balance_mode, lt.allow_negative, lt.max_negative
 	`, claims.EmployeeExternalID, claims.CompanyID)
 
 	if err != nil {
@@ -1216,10 +1244,10 @@ func (s *Server) HandlePortalLeaveBalance(w http.ResponseWriter, r *http.Request
 
 	var balances []map[string]any
 	for rows.Next() {
-		var typeID, code, name string
-		var balance float64
-		var needsFile, halfDay bool
-		if err := rows.Scan(&typeID, &code, &name, &balance, &needsFile, &halfDay); err != nil {
+		var typeID, code, name, mode string
+		var balance, maxNeg float64
+		var needsFile, halfDay, allowNeg bool
+		if err := rows.Scan(&typeID, &code, &name, &balance, &needsFile, &halfDay, &mode, &allowNeg, &maxNeg); err != nil {
 			internalError(w, r, err)
 			return
 		}
@@ -1230,6 +1258,9 @@ func (s *Server) HandlePortalLeaveBalance(w http.ResponseWriter, r *http.Request
 			"balance":             balance,
 			"requires_attachment": needsFile,
 			"half_day_allowed":    halfDay,
+			"balance_mode":        mode,
+			"allow_negative":      allowNeg,
+			"max_negative":        maxNeg,
 		})
 	}
 
@@ -1319,11 +1350,13 @@ func (s *Server) HandlePortalSubmitLeave(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Validate balance if paid leave
-	var isPaid, typeActive, halfDayAllowed, needsAttachment bool
+	var isPaid, typeActive, halfDayAllowed, needsAttachment, allowNegative bool
 	var maxDays int
-	var typeGender string
-	if err := s.DB.QueryRow(`SELECT is_paid, is_active, COALESCE(max_consecutive_days, 365), half_day_allowed, COALESCE(gender_specific, 'all'), requires_attachment FROM leave_types WHERE id = $1 AND company_id = $2`,
-		req.LeaveTypeID, claims.CompanyID).Scan(&isPaid, &typeActive, &maxDays, &halfDayAllowed, &typeGender, &needsAttachment); err != nil || !typeActive {
+	var typeGender, balanceMode string
+	var maxNegative float64
+	if err := s.DB.QueryRow(`SELECT is_paid, is_active, COALESCE(max_consecutive_days, 365), half_day_allowed, COALESCE(gender_specific, 'all'), requires_attachment,
+		allow_negative, max_negative::float8, balance_mode FROM leave_types WHERE id = $1 AND company_id = $2`,
+		req.LeaveTypeID, claims.CompanyID).Scan(&isPaid, &typeActive, &maxDays, &halfDayAllowed, &typeGender, &needsAttachment, &allowNegative, &maxNegative, &balanceMode); err != nil || !typeActive {
 		writeError(w, http.StatusBadRequest, "Jenis cuti tidak tersedia")
 		return
 	}
@@ -1367,7 +1400,8 @@ func (s *Server) HandlePortalSubmitLeave(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if isPaid {
+	policy := leave.BalancePolicy{IsPaid: isPaid, Mode: balanceMode, AllowNegative: allowNegative, MaxNegative: maxNegative}
+	if policy.Tracks() {
 		var currentBalance float64
 		if err := scanOptional(s.DB.QueryRow(`
 			SELECT COALESCE(SUM(amount), 0) FROM leave_balance_ledgers
@@ -1377,7 +1411,7 @@ func (s *Server) HandlePortalSubmitLeave(w http.ResponseWriter, r *http.Request)
 			return
 		}
 
-		if err := leave.ValidateBalance(currentBalance, totalDays, isPaid); err != nil {
+		if err := leave.CheckBalance(policy, currentBalance, totalDays); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}

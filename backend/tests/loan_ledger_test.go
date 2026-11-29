@@ -13,6 +13,7 @@ func purgeLoans(t *testing.T, e *env, ext string) {
 	defer tx.Rollback()
 	for _, q := range []string{
 		`SET LOCAL session_replication_role = replica`,
+		`DELETE FROM employee_payroll_credits WHERE employee_external_id = '` + ext + `'`,
 		`DELETE FROM loan_ledger WHERE loan_id IN (SELECT id FROM loans WHERE employee_external_id = '` + ext + `')`,
 		`DELETE FROM loan_installments WHERE loan_id IN (SELECT id FROM loans WHERE employee_external_id = '` + ext + `')`,
 		`DELETE FROM loans WHERE employee_external_id = '` + ext + `'`,

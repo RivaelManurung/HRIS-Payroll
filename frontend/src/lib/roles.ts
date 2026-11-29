@@ -3,7 +3,7 @@ import {
   FileText, Calendar, ClipboardList, Users, UserRound, Network, ShieldCheck, UserCog,
   FileSignature, ListChecks, Clock, Scale, UserMinus, Banknote, SlidersHorizontal, ListPlus, Wallet, Gift, HandCoins,
   Receipt, Landmark, HeartPulse, ArrowLeftRight, ClipboardCheck, Megaphone, Columns3, UserSearch,
-  CalendarClock, Handshake, Target, BarChart3, ScrollText, type LucideIcon,
+  CalendarClock, Handshake, Target, BarChart3, ScrollText, UsersRound, type LucideIcon,
 } from "lucide-react";
 import type { UserSession } from "@/lib/api";
 
@@ -149,8 +149,10 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
     entries: [
       { title: "Shift kerja", text: "Jam masuk, jam pulang, toleransi terlambat, dan penugasan shift.", href: "/admin/attendance?tab=shifts", anyOf: [P.attendanceView] },
       { title: "Kalender libur", text: "Libur nasional, cuti bersama, dan libur perusahaan. Dipakai penjaga absen dan hitungan hari kerja payroll.", href: "/admin/attendance?tab=holidays", anyOf: [P.attendanceView] },
+      { title: "Lokasi kerja dan bukti absen", text: "Titik dan radius area absen, penugasan karyawan, perangkat, dan daftar absen yang ditandai untuk ditinjau. Kebijakan lokasi, selfie, perangkat, dan masa simpan ada pada parameter kelompok Kehadiran.", href: "/admin/attendance?tab=locations", anyOf: [P.attendanceView] },
       { title: "Aturan absen", text: "Jendela absen masuk dan pulang, jarak minimum, toleransi, dan absen di hari libur ada pada parameter kelompok Kehadiran.", href: "/admin/settings", anyOf: [P.settingsView] },
       { title: "Jenis cuti", text: "Kuota, batas hari berturut-turut, cuti dibayar atau tidak, lampiran, dan status aktif.", href: "/admin/settings/leave-types", anyOf: [P.settingsView] },
+      { title: "Aturan payroll absensi", text: "Potongan terlambat dan pulang lebih awal serta tunjangan kehadiran, berversi tanggal efektif, dengan pratinjau dampak. Aktif bila parameter Absensi memengaruhi payroll dinyalakan.", href: "/admin/attendance/payroll-rules", anyOf: [P.settingsView] },
       { title: "Potongan hari tidak hadir", text: "Aktifkan potongan gaji dan atur pembaginya di parameter perhitungan.", href: "/admin/settings", anyOf: [P.settingsView] },
     ],
   },
@@ -206,6 +208,7 @@ const NAV: NavSection[] = [
       { name: "Dashboard", href: "/portal", icon: Home, hideWith: P.adminAccess },
       { name: "Approval", href: "/admin/meja-saya", icon: CheckSquare, anyOf: [P.approvalsAll, P.approvalsMoney], badge: "approvals", extra: ["/portal/approvals"] },
       { name: "Persetujuan Tim", href: "/portal/team", icon: Users, anyOf: [P.approvalsTeam], badge: "approvals", extra: ["/portal/approvals"] },
+      { name: "Tim Saya", href: "/admin/attendance/team", icon: UsersRound, anyOf: [P.approvalsTeam] },
     ],
   },
   {
@@ -237,8 +240,14 @@ const NAV: NavSection[] = [
       ] },
       { name: "Kehadiran", href: "/admin/attendance", icon: Clock, anyOf: [P.attendanceView], children: [
         { name: "Rekap harian", href: "/admin/attendance" },
+        { name: "Tim hari ini", href: "/admin/attendance/team" },
+        { name: "Rekap bulanan", href: "/admin/attendance/recap" },
         { name: "Shift", href: "/admin/attendance?tab=shifts" },
         { name: "Kalender libur", href: "/admin/attendance?tab=holidays" },
+        { name: "Lokasi kerja", href: "/admin/attendance?tab=locations" },
+        { name: "Perlu ditinjau", href: "/admin/attendance?tab=anomalies" },
+        { name: "Koreksi absensi", href: "/admin/attendance?tab=corrections" },
+        { name: "Aturan payroll absensi", href: "/admin/attendance/payroll-rules", anyOf: [P.settingsView] },
       ] },
       { name: "Cuti", href: "/admin/leave", icon: CalendarDays, anyOf: [P.leaveManage] },
       { name: "Hubungan Industrial", href: "/admin/discipline", icon: Scale, anyOf: [P.irView], children: [

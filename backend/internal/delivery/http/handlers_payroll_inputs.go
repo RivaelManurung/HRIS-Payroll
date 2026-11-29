@@ -245,10 +245,35 @@ func (s *Server) HandleSyncPeriodInputs(w http.ResponseWriter, r *http.Request) 
 	cfg := overtimeConfigFrom(cfgValues)
 	saturdayRest, _ := cfgValues["overtime.saturday_is_rest_day"].(bool)
 
+	var verifier *overtimeVerifier
+	if v, _ := cfgValues[settingOvertimeVerify].(string); v == overtimeCapToAttendance {
+		if verifier, err = newOvertimeVerifier(tx, claims.CompanyID, cfgValues, period.start, period.end); err != nil {
+			internalError(w, r, err)
+			return
+		}
+	}
+	var capped []map[string]any
+	unpaid := 0
+
 	synced := 0
 	for _, q := range pending {
 		code, amount, note := "REIMBURSEMENT", q.amount, "Reimbursement disetujui"
 		if q.kind == "overtime" {
+			capNote := ""
+			if verifier != nil {
+				v := verifier.verify(q.ext, q.date, q.hours)
+				if v.paidMinutes < v.approvedMinutes {
+					capped = append(capped, map[string]any{"request_id": q.id, "employee": q.ext, "date": q.date.Format(dateLayout),
+						"approved_minutes": v.approvedMinutes, "paid_minutes": v.paidMinutes, "reason": v.reason})
+					if v.paidMinutes == 0 {
+						unpaid++
+					}
+				}
+				q.hours = float64(v.paidMinutes) / 60
+				if v.paidMinutes < v.approvedMinutes {
+					capNote = " (dibatasi absensi: disetujui " + hoursText(v.approvedMinutes) + ", dibayar " + hoursText(v.paidMinutes) + "; " + v.reason + ")"
+				}
+			}
 			var base int64
 			if err := scanOptional(tx.QueryRow(`SELECT base_salary FROM salary_structures WHERE company_id = $1 AND employee_external_id = $2
 				AND effective_start_date <= $3 ORDER BY effective_start_date DESC LIMIT 1`, claims.CompanyID, q.ext, q.date), &base); err != nil {
@@ -256,7 +281,7 @@ func (s *Server) HandleSyncPeriodInputs(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 			res := overtime.Calculate(base, []overtime.OvertimeEntry{{DayType: overtime.DayTypeFor(q.date, saturdayRest), Hours: q.hours}}, cfg)
-			code, amount, note = "OVERTIME", res.TotalAmount, "Lembur disetujui"
+			code, amount, note = "OVERTIME", res.TotalAmount, "Lembur disetujui"+capNote
 		}
 		if amount <= 0 {
 			continue
@@ -281,7 +306,7 @@ func (s *Server) HandleSyncPeriodInputs(w http.ResponseWriter, r *http.Request) 
 	}
 	synced += loans
 	if err := RecordAuditLogTx(tx, claims.UserID, "SYNC_PAYROLL_INPUTS", "PayrollPeriod", periodID,
-		map[string]any{"synced": synced}, r.RemoteAddr); err != nil {
+		map[string]any{"synced": synced, "overtime_capped": capped}, r.RemoteAddr); err != nil {
 		internalError(w, r, err)
 		return
 	}
@@ -290,8 +315,10 @@ func (s *Server) HandleSyncPeriodInputs(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"message":      "Pengajuan yang disetujui dan cicilan pinjaman berhasil ditarik ke periode",
-		"synced_count": synced,
+		"message":         "Pengajuan yang disetujui dan cicilan pinjaman berhasil ditarik ke periode",
+		"synced_count":    synced,
+		"overtime_capped": len(capped),
+		"overtime_unpaid": unpaid,
 	})
 }
 

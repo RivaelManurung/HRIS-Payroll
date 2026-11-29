@@ -234,6 +234,8 @@ func TestLeaveApprovalWritesLedgerOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := "/api/approvals/leave/" + leaveID + "/approve"
+	e.db.Exec(`INSERT INTO leave_balance_ledgers (id, company_id, employee_external_id, leave_type_id, transaction_type, amount, notes)
+		SELECT uuid_generate_v4(), $1, 'EMP-001', id, 'accrual', 12, 'jatah uji' FROM leave_types WHERE code = 'ANNUAL' AND company_id = $1`, companyID)
 
 	if code, _ := e.call(supervisor, "POST", path, nil); code != http.StatusOK {
 		t.Fatalf("want 200 got %d", code)
@@ -243,7 +245,7 @@ func TestLeaveApprovalWritesLedgerOnce(t *testing.T) {
 	}
 	var n int
 	var amount float64
-	e.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(amount),0) FROM leave_balance_ledgers WHERE reference_id = $1`, leaveID).Scan(&n, &amount)
+	e.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(amount),0) FROM leave_balance_ledgers WHERE reference_id = $1 AND transaction_type = 'usage'`, leaveID).Scan(&n, &amount)
 	if n != 1 || amount != -2 {
 		t.Errorf("ledger: want 1 row of -2, got %d rows of %v", n, amount)
 	}

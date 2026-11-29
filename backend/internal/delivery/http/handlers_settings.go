@@ -18,31 +18,42 @@ func (s *Server) loadSettings(companyID string) map[string]interface{} {
 // loadSettingsOn reads on the caller's connection or transaction. On error it still returns the defaults, so callers
 // that cannot act on the failure keep working; money paths must check the error.
 func loadSettingsOn(q execer, companyID string) (map[string]interface{}, error) {
+	stored, err := storedSettingsOn(q, companyID)
+	return settings.Resolve(stored), err
+}
+
+func storedSettingsOn(q execer, companyID string) (map[string]interface{}, error) {
 	stored := map[string]interface{}{}
 	rows, err := q.Query(`SELECT key, value FROM company_settings WHERE company_id = $1`, companyID)
 	if err != nil {
-		return settings.Resolve(stored), err
+		return stored, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var key string
 		var raw []byte
 		if err := rows.Scan(&key, &raw); err != nil {
-			return settings.Resolve(stored), err
+			return stored, err
 		}
 		var v interface{}
 		if json.Unmarshal(raw, &v) == nil {
 			stored[key] = v
 		}
 	}
-	return settings.Resolve(stored), rows.Err()
+	return stored, rows.Err()
 }
 
 func (s *Server) HandleGetSettings(w http.ResponseWriter, r *http.Request) {
 	claims, _ := r.Context().Value(UserContextKey).(*auth.Claims)
+	stored, _ := storedSettingsOn(s.DB, claims.CompanyID)
+	warnings := settings.Warnings(stored)
+	if warnings == nil {
+		warnings = []settings.Warning{}
+	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"definitions": settings.Definitions,
-		"values":      s.loadSettings(claims.CompanyID),
+		"values":      settings.Resolve(stored),
+		"warnings":    warnings,
 	})
 }
 

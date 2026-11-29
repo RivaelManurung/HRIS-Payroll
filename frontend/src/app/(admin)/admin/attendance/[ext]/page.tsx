@@ -8,11 +8,13 @@ import { toast } from "sonner";
 import { apiFetch, getAuthUser } from "@/lib/api";
 import { formatTanggal } from "@/lib/formatters";
 import { can, P } from "@/lib/roles";
+import { AttendanceHistoryDialog } from "@/components/app/attendance-history-dialog";
 import { minutesText } from "@/components/app/attendance-meta";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 interface Rec {
+  id?: string;
   date: string;
   clock_in: string;
   clock_out: string;
@@ -29,6 +31,7 @@ export default function EmployeeAttendancePage() {
   const canManage = can(getAuthUser(), P.attendanceManage);
   const [month] = useState(format(new Date(), "yyyy-MM"));
   const [items, setItems] = useState<Rec[]>([]);
+  const [historyId, setHistoryId] = useState<string | null>(null);
 
   useEffect(() => {
     apiFetch<Rec[]>(`/api/admin/attendance/employee/${encodeURIComponent(id)}?month=${month}`).then((l) => setItems(l || [])).catch((e) => toast.error(e instanceof Error ? e.message : "Gagal memuat kehadiran"));
@@ -56,6 +59,7 @@ export default function EmployeeAttendancePage() {
               <TableHead>Pulang cepat</TableHead>
               <TableHead>Durasi</TableHead>
               <TableHead>Catatan</TableHead>
+              <TableHead className="text-right">Riwayat</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -68,12 +72,14 @@ export default function EmployeeAttendancePage() {
                 <TableCell>{minutesText(r.early_leave_minutes)}</TableCell>
                 <TableCell>{minutesText(r.worked_minutes)}</TableCell>
                 <TableCell className="text-sm text-muted-foreground">{r.source === "correction" ? `Koreksi: ${r.note}` : ""}</TableCell>
+                <TableCell className="text-right">{r.id && <Button variant="ghost" size="sm" onClick={() => setHistoryId(r.id ?? null)}>Lihat</Button>}</TableCell>
               </TableRow>
             ))}
-            {items.length === 0 && <TableRow className="hover:bg-transparent"><TableCell colSpan={7} className="py-12 text-center text-sm text-muted-foreground">Belum ada catatan bulan ini.</TableCell></TableRow>}
+            {items.length === 0 && <TableRow className="hover:bg-transparent"><TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">Belum ada catatan bulan ini.</TableCell></TableRow>}
           </TableBody>
         </Table>
       </div>
+      <AttendanceHistoryDialog recordId={historyId} base="/api/admin" onClose={() => setHistoryId(null)} />
     </div>
   );
 }

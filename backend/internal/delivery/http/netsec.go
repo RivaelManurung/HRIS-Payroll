@@ -137,14 +137,19 @@ const (
 type attemptLimiter struct {
 	mu       sync.Mutex
 	failures map[string][]time.Time
+	window   time.Duration
 }
 
-func newAttemptLimiter() *attemptLimiter { return &attemptLimiter{failures: map[string][]time.Time{}} }
+func newAttemptLimiter() *attemptLimiter { return newWindowLimiter(loginWindow) }
+
+func newWindowLimiter(window time.Duration) *attemptLimiter {
+	return &attemptLimiter{failures: map[string][]time.Time{}, window: window}
+}
 
 func (l *attemptLimiter) prune(key string, now time.Time) []time.Time {
 	kept := l.failures[key][:0]
 	for _, t := range l.failures[key] {
-		if now.Sub(t) < loginWindow {
+		if now.Sub(t) < l.window {
 			kept = append(kept, t)
 		}
 	}
@@ -164,7 +169,7 @@ func (l *attemptLimiter) retryAfter(key string, limit int, now time.Time) time.D
 	if len(hits) < limit {
 		return 0
 	}
-	return loginWindow - now.Sub(hits[len(hits)-limit])
+	return l.window - now.Sub(hits[len(hits)-limit])
 }
 
 func (l *attemptLimiter) fail(key string, now time.Time) {

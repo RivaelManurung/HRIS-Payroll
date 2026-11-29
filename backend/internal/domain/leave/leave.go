@@ -103,6 +103,45 @@ func ValidateBalance(currentBalance float64, requestedDays float64, isPaid bool)
 	return nil
 }
 
+// Balance modes of a leave type. Unlimited types never touch the ledger.
+const (
+	ModeAccrual     = "accrual"
+	ModeAnnualGrant = "annual_grant"
+	ModeUnlimited   = "unlimited"
+)
+
+// BalancePolicy is how one leave type treats the employee's balance.
+type BalancePolicy struct {
+	IsPaid        bool
+	Mode          string
+	AllowNegative bool
+	MaxNegative   float64
+}
+
+// Tracks reports whether usage of this type is checked against and written to the ledger.
+func (p BalancePolicy) Tracks() bool { return p.IsPaid && p.Mode != ModeUnlimited }
+
+// CheckBalance refuses a request that would take the balance below zero, or below -MaxNegative when the type allows it.
+func CheckBalance(p BalancePolicy, currentBalance, requestedDays float64) error {
+	if !p.Tracks() {
+		return nil
+	}
+	if requestedDays <= 0 {
+		return errors.New("durasi cuti harus lebih besar dari 0 hari")
+	}
+	floor := 0.0
+	if p.AllowNegative {
+		floor = -p.MaxNegative
+	}
+	if currentBalance-requestedDays < floor-0.0001 {
+		if p.AllowNegative {
+			return fmt.Errorf("saldo cuti tidak mencukupi (sisa: %.1f hari, diajukan: %.1f hari, batas saldo negatif: %.1f hari)", currentBalance, requestedDays, p.MaxNegative)
+		}
+		return fmt.Errorf("saldo cuti tidak mencukupi (sisa: %.1f hari, diajukan: %.1f hari)", currentBalance, requestedDays)
+	}
+	return nil
+}
+
 // CalculateUnpaidLeaveDeduction computes the payroll deduction for unpaid leave days
 // Formula: (Base Salary / workingDaysInMonth) * unpaidDays
 // TODO-VERIFY: Working days divisor (default 21 or 22)
@@ -125,6 +164,9 @@ type LeaveTypeInput struct {
 	MaxConsecutiveDays int
 	Gender             string // all, male or female
 	HalfDayAllowed     bool
+	AllowNegative      bool
+	MaxNegative        float64
+	BalanceMode        string // accrual, annual_grant or unlimited
 }
 
 func (in *LeaveTypeInput) Validate(creating bool) error {
@@ -143,6 +185,26 @@ func (in *LeaveTypeInput) Validate(creating bool) error {
 	}
 	if in.Gender != "all" && in.Gender != "male" && in.Gender != "female" {
 		return errors.New("Berlaku untuk harus semua, laki-laki, atau perempuan")
+	}
+	if in.BalanceMode == "" {
+		in.BalanceMode = ModeAccrual
+	}
+	switch in.BalanceMode {
+	case ModeAccrual, ModeAnnualGrant, ModeUnlimited:
+	default:
+		return errors.New("Mode saldo harus akrual, jatah tahunan, atau tanpa batas")
+	}
+	if in.MaxNegative < 0 || in.MaxNegative > 365 || math.Abs(in.MaxNegative*100-math.Round(in.MaxNegative*100)) > 1e-6 {
+		return errors.New("Batas saldo negatif harus 0 sampai 365 hari (maksimal 2 angka di belakang koma)")
+	}
+	if !in.AllowNegative && in.MaxNegative != 0 {
+		return errors.New("Batas saldo negatif hanya berlaku bila saldo negatif diizinkan")
+	}
+	if in.AllowNegative && in.MaxNegative == 0 {
+		return errors.New("Isi batas saldo negatif lebih dari 0 hari, atau matikan izin saldo negatif")
+	}
+	if in.BalanceMode == ModeUnlimited && in.AllowNegative {
+		return errors.New("Jenis cuti tanpa batas tidak memakai saldo, sehingga saldo negatif tidak berlaku")
 	}
 	return nil
 }

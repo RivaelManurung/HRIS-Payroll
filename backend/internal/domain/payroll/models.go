@@ -1,6 +1,7 @@
 package payroll
 
 import (
+	"sistem-payroll/backend/internal/domain/attendance"
 	"sistem-payroll/backend/internal/domain/bpjs"
 	"sistem-payroll/backend/internal/domain/tax"
 )
@@ -107,6 +108,11 @@ type CalculationResult struct {
 	OtherDeductions         int64 `json:"other_deductions"`
 	TotalEmployeeDeductions int64 `json:"total_employee_deductions"`
 
+	// Carried-forward loan credit (employee_payroll_credits) used in this run: first against the loan deduction,
+	// the rest paid back as a non-taxable reimbursement.
+	LoanCreditApplied  int64 `json:"loan_credit_applied,omitempty"`
+	LoanCreditRefunded int64 `json:"loan_credit_refunded,omitempty"`
+
 	// Net Pay
 	NonTaxableReimbursement int64 `json:"non_taxable_reimbursement"`
 	NetIncome               int64 `json:"net_income"`
@@ -115,4 +121,7 @@ type CalculationResult struct {
 	Anomalies []AnomalyFlag `json:"anomalies"`
 
 	Rules RulesVersion `json:"rules"`
+
+	// Attendance is set only when the attendance payroll integration is on; absent otherwise so old snapshots stay identical.
+	Attendance *attendance.PayrollSnapshot `json:"attendance,omitempty"`
 }

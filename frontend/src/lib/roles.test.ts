@@ -72,3 +72,23 @@ describe("Pengaturan", () => {
     expect(names).toContain("Pengaturan");
   });
 });
+
+describe("attendance menus", () => {
+  it("shows Tim Saya to supervisors without attendance.view and lets them open the page", () => {
+    const sup = session(P.approvalsTeam);
+    expect(names(sup)).toContain("Tim Saya");
+    expect(names(sup)).not.toContain("Kehadiran");
+    expect(canAccess(sup, "/admin/attendance/team")).toBe(true);
+    expect(canAccess(sup, "/admin/attendance/recap")).toBe(false);
+    expect(canAccess(sup, "/admin/attendance")).toBe(false);
+  });
+  it("gives attendance viewers the team, recap and, with settings.view, payroll rules pages", () => {
+    const hr = navFor(session(P.adminAccess, P.attendanceView, P.settingsView)).flatMap((sec) => sec.items).find((i) => i.name === "Kehadiran")!;
+    const kids = hr.children?.map((c) => c.href) ?? [];
+    expect(kids).toContain("/admin/attendance/team");
+    expect(kids).toContain("/admin/attendance/recap");
+    expect(kids).toContain("/admin/attendance/payroll-rules");
+    const viewer = navFor(session(P.adminAccess, P.attendanceView)).flatMap((sec) => sec.items).find((i) => i.name === "Kehadiran")!;
+    expect(viewer.children?.map((c) => c.href)).not.toContain("/admin/attendance/payroll-rules");
+  });
+});

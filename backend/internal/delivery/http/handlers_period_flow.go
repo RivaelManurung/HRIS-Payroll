@@ -60,6 +60,12 @@ func (s *Server) runPeriodTransition(w http.ResponseWriter, r *http.Request, t p
 			writeError(w, http.StatusForbidden, duty.Error())
 			return
 		}
+		var unapplied unappliedLoanError
+		if errors.As(err, &unapplied) {
+			tx.Rollback()
+			RecordAuditLog(s.DB, claims.UserID, "LOAN_DEDUCTION_UNAPPLIED_REJECTED", "PayrollPeriod", periodID,
+				map[string]any{"attempted": t.action, "items": unappliedAudit(unapplied.Items)}, r.RemoteAddr)
+		}
 		var domainErr flowError
 		if errors.As(err, &domainErr) {
 			writeError(w, http.StatusConflict, domainErr.Error())
@@ -219,7 +225,7 @@ func (s *Server) HandleLockPeriod(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			return settleLoanInstallments(tx, periodID)
+			return settleLoanInstallments(tx, periodID, c.UserID, r.RemoteAddr)
 		},
 	})
 }

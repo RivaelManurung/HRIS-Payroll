@@ -8,6 +8,15 @@ export const CLOCK_CODES = [
   "ALREADY_CLOCKED_OUT",
   "NO_SHIFT",
   "NOT_CLOCKED_IN",
+  "CONSENT_REQUIRED",
+  "LOCATION_REQUIRED",
+  "LOCATION_LOW_ACCURACY",
+  "OUTSIDE_GEOFENCE",
+  "INVALID_LOCATION",
+  "SELFIE_REQUIRED",
+  "SELFIE_INVALID",
+  "RATE_LIMITED",
+  "PERIOD_LOCKED",
 ] as const;
 
 export type ClockCode = (typeof CLOCK_CODES)[number];
@@ -25,6 +34,15 @@ const CLOCK_ERROR_TITLES: Record<ClockCode, string> = {
   ALREADY_CLOCKED_OUT: "Anda sudah absen pulang",
   NO_SHIFT: "Jadwal shift Anda belum diatur. Hubungi HR.",
   NOT_CLOCKED_IN: "Anda belum absen masuk",
+  CONSENT_REQUIRED: "Persetujuan privasi diperlukan",
+  LOCATION_REQUIRED: "Lokasi diperlukan untuk absen",
+  LOCATION_LOW_ACCURACY: "Akurasi lokasi kurang tepat",
+  OUTSIDE_GEOFENCE: "Anda di luar area absen",
+  INVALID_LOCATION: "Data lokasi tidak terbaca",
+  SELFIE_REQUIRED: "Foto selfie diperlukan",
+  SELFIE_INVALID: "Foto selfie perlu diambil ulang",
+  RATE_LIMITED: "Terlalu banyak percobaan absen",
+  PERIOD_LOCKED: "Periode payroll sudah dikunci",
 };
 
 export function clockErrorTitle(code: string | undefined): string {
@@ -42,6 +60,34 @@ export interface TodayStatus {
   record: ClockRecord | null;
   shift: { name: string; start: string; end: string; grace_minutes: number; overnight: boolean } | null;
   window: { clock_in_opens: string; clock_in_closes: string; clock_out_closes: string } | null;
+  evidence?: EvidencePolicy;
+}
+
+export interface WorkLocation {
+  id: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  radius_m: number;
+}
+
+export interface ConsentState {
+  required: boolean;
+  notice: string;
+  version: string;
+  accepted: boolean;
+  accepted_at: string | null;
+}
+
+/** What the clock screen must collect, as decided by the company policy on the server. */
+export interface EvidencePolicy {
+  active: boolean;
+  geofence_policy: "off" | "flag" | "reject";
+  max_gps_accuracy_m: number;
+  selfie_policy: "off" | "optional" | "required";
+  device_policy: "off" | "flag";
+  locations: WorkLocation[];
+  consent: ConsentState;
 }
 
 export interface DayInfo {
@@ -52,6 +98,7 @@ export interface DayInfo {
 }
 
 export interface ClockRecord {
+  id?: string;
   date: string;
   clock_in: string;
   clock_out: string;
@@ -59,6 +106,8 @@ export interface ClockRecord {
   early_leave_minutes: number;
   worked_minutes: number;
   source: string;
+  review_status?: "ok" | "needs_review" | "reviewed";
+  flags?: string[];
 }
 
 export interface ButtonState {

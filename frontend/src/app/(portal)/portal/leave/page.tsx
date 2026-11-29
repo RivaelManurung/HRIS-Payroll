@@ -114,7 +114,7 @@ export default function EmployeeLeavePage() {
       {/* Leave Balances Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {balances.map((b) => (
-          <StatTile key={b.leave_type_id} label={b.name} value={`${b.balance} hari`} />
+          <StatTile key={b.leave_type_id} label={b.name} value={b.balance_mode === "unlimited" ? "Tanpa batas" : `${b.balance} hari`} />
         ))}
       </div>
 
@@ -136,7 +136,7 @@ export default function EmployeeLeavePage() {
                   <SelectContent>
                     {balances.map((b) => (
                       <SelectItem key={b.leave_type_id} value={b.leave_type_id}>
-                        {b.name} (Sisa: {b.balance} hari)
+                        {b.name} ({b.balance_mode === "unlimited" ? "tanpa batas" : `Sisa: ${b.balance} hari`})
                       </SelectItem>
                     ))}
                   </SelectContent>

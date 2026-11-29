@@ -46,8 +46,8 @@ func TestAbsenceDeduction(t *testing.T) {
 	t.Cleanup(func() { set(false); e.db.Exec(`DELETE FROM holidays WHERE year = 2025`) })
 
 	set(false)
-	if code, _ := e.call(hr, "POST", path, nil); code != http.StatusOK {
-		t.Fatalf("calculate: %d", code)
+	if code, out := e.call(hr, "POST", path, nil); code != http.StatusOK {
+		t.Fatalf("calculate: %d %v", code, out)
 	}
 	if d := deduction(); d != 0 {
 		t.Errorf("switch off: no deduction expected, got %d", d)

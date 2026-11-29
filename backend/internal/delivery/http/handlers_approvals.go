@@ -3,6 +3,7 @@ package http
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sistem-payroll/backend/internal/domain/people"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"sistem-payroll/backend/internal/domain/approval"
+	"sistem-payroll/backend/internal/domain/leave"
+	"sistem-payroll/backend/internal/domain/overtime"
 	"sistem-payroll/backend/internal/domain/rbac"
 	"sistem-payroll/backend/internal/infrastructure/auth"
 )
@@ -266,6 +269,16 @@ func (s *Server) HandlePortalCreateRequest(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	if req.Type == "overtime" {
+		if msg, err := s.overtimeLimitViolation(claims.CompanyID, claims.EmployeeExternalID, req.RequestDate, req.Hours, req.IdempotencyKey); err != nil {
+			internalError(w, r, err)
+			return
+		} else if msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
+	}
+
 	var id string
 	err := s.DB.QueryRow(`
 		INSERT INTO employee_requests (id, company_id, employee_external_id, type, amount, hours, request_date, reason, status, idempotency_key)
@@ -408,11 +421,13 @@ func (s *Server) HandleDecideRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if kind == approval.KindLeave && newStatus == "approved" {
-		if _, err := tx.Exec(`
-			INSERT INTO leave_balance_ledgers (id, company_id, employee_external_id, leave_type_id, transaction_type, amount, reference_id, notes)
-			VALUES (uuid_generate_v4(), $1, $2, $3, 'usage', $4, $5, 'Cuti disetujui')`,
-			claims.CompanyID, lr.extID, lr.leaveTypeID, -lr.days, id); err != nil {
-			writeError(w, http.StatusConflict, "Saldo cuti gagal diperbarui")
+		if err := writeLeaveUsage(tx, claims.CompanyID, lr.extID, lr.leaveTypeID, id, lr.days); err != nil {
+			var refused leaveBalanceError
+			if errors.As(err, &refused) {
+				writeError(w, http.StatusConflict, refused.Error())
+				return
+			}
+			internalError(w, r, err)
 			return
 		}
 	}
@@ -536,4 +551,93 @@ func (s *Server) HandleGetRequest(w http.ResponseWriter, r *http.Request) {
 		"can_decide": scoped && items[0].Status == "pending" && items[0].EmployeeID != claims.EmployeeExternalID,
 		"can_cancel": items[0].Status == "pending" && items[0].EmployeeID == claims.EmployeeExternalID,
 	})
+}
+
+// overtimeLimitViolation returns the refusal text when a workday overtime request would break the daily or weekly limit.
+// Pending and approved requests count; a retry of the same idempotency key is not counted against itself.
+func (s *Server) overtimeLimitViolation(companyID, ext, date string, hours float64, idempotencyKey string) (string, error) {
+	day, err := time.Parse("2006-01-02", date)
+	if err != nil {
+		return "", err
+	}
+	if workday, err := s.isWorkday(companyID, day); err != nil || !workday {
+		return "", err
+	}
+	cfg := s.loadSettings(companyID)
+	weekStart := day.AddDate(0, 0, -((int(day.Weekday()) + 6) % 7))
+	rows, err := s.DB.Query(`SELECT request_date, COALESCE(SUM(hours), 0)::float8 FROM employee_requests
+		WHERE company_id = $1 AND employee_external_id = $2 AND type = 'overtime' AND status IN ('pending', 'approved')
+		  AND request_date BETWEEN $3 AND $4 AND ($5::text = '' OR idempotency_key IS DISTINCT FROM $5::text)
+		GROUP BY request_date`, companyID, ext, weekStart, weekStart.AddDate(0, 0, 6), idempotencyKey)
+	if err != nil {
+		return "", err
+	}
+	type dayHours struct {
+		date  time.Time
+		hours float64
+	}
+	var existing []dayHours
+	for rows.Next() {
+		var d dayHours
+		if err := rows.Scan(&d.date, &d.hours); err != nil {
+			rows.Close()
+			return "", err
+		}
+		existing = append(existing, d)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	dayTotal, weekTotal := hours, hours
+	for _, d := range existing {
+		if workday, err := s.isWorkday(companyID, d.date); err != nil {
+			return "", err
+		} else if !workday {
+			continue
+		}
+		weekTotal += d.hours
+		if d.date.Equal(day) {
+			dayTotal += d.hours
+		}
+	}
+	if err := overtime.CheckLimits(dayTotal, weekTotal, num(cfg, "overtime.max_hours_per_day"), num(cfg, "overtime.max_hours_per_week")); err != nil {
+		return err.Error(), nil
+	}
+	return "", nil
+}
+
+type leaveBalanceError string
+
+func (e leaveBalanceError) Error() string { return string(e) }
+
+// writeLeaveUsage re-reads the balance under a per-employee-and-type lock, so two approvals racing for the same balance
+// cannot both pass the check that the submission made earlier.
+func writeLeaveUsage(tx *sql.Tx, companyID, ext, leaveTypeID, requestID string, days float64) error {
+	var policy leave.BalancePolicy
+	if err := tx.QueryRow(`SELECT is_paid, balance_mode, allow_negative, max_negative::float8 FROM leave_types WHERE id = $1::uuid AND company_id = $2`,
+		leaveTypeID, companyID).Scan(&policy.IsPaid, &policy.Mode, &policy.AllowNegative, &policy.MaxNegative); err != nil {
+		return err
+	}
+	if policy.Mode == leave.ModeUnlimited {
+		return nil
+	}
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "leave:"+companyID+":"+ext+":"+leaveTypeID); err != nil {
+		return err
+	}
+	if policy.Tracks() {
+		var balance float64
+		if err := tx.QueryRow(`SELECT COALESCE(SUM(amount), 0)::float8 FROM leave_balance_ledgers
+			WHERE company_id = $1 AND employee_external_id = $2 AND leave_type_id = $3::uuid`, companyID, ext, leaveTypeID).Scan(&balance); err != nil {
+			return err
+		}
+		if err := leave.CheckBalance(policy, balance, days); err != nil {
+			return leaveBalanceError("Pengajuan tidak dapat disetujui: " + err.Error())
+		}
+	}
+	_, err := tx.Exec(`
+		INSERT INTO leave_balance_ledgers (id, company_id, employee_external_id, leave_type_id, transaction_type, amount, reference_id, notes)
+		VALUES (uuid_generate_v4(), $1, $2, $3, 'usage', $4, $5, 'Cuti disetujui')`,
+		companyID, ext, leaveTypeID, -days, requestID)
+	return err
 }

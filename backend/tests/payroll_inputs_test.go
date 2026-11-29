@@ -17,8 +17,12 @@ func setupInputs(t *testing.T, e *env) {
 		`DELETE FROM bonus_runs WHERE period_id = '` + inputPeriod + `'`,
 		`DELETE FROM employee_compensations WHERE employee_external_id = 'I-001'`,
 		`DELETE FROM variable_inputs WHERE period_id = '` + inputPeriod + `'`,
+		// employee_snapshots.period_id has no FK, so deleting the period leaves its snapshots behind; a stale I-002 copy
+		// from an earlier run makes the next calculation 422 for lack of a salary structure.
+		`DELETE FROM employee_snapshots WHERE period_id = '` + inputPeriod + `'`,
 		`DELETE FROM payroll_periods WHERE id = '` + inputPeriod + `'`,
 		`DELETE FROM employee_requests WHERE employee_external_id = 'I-001'`,
+		`DELETE FROM employee_profiles WHERE employee_external_id = 'I-001'`,
 		`DELETE FROM salary_structures WHERE employee_external_id = 'I-001'`,
 		`DELETE FROM employee_snapshots WHERE employee_external_id = 'I-001'`,
 		`INSERT INTO payroll_periods (id, company_id, name, year, month, start_date, end_date, status)

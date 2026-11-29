@@ -1,7 +1,9 @@
 package overtime
 
 import (
+	"fmt"
 	"math"
+	"strconv"
 	"time"
 )
 
@@ -127,3 +129,25 @@ func DayTypeFor(date time.Time, saturdayIsRest bool) DayType {
 	}
 	return Workday
 }
+
+// Statutory ceilings of PP 35/2021 Article 26(1); settings may lower them but never raise them.
+const (
+	LegalMaxHoursPerDay  = 4.0
+	LegalMaxHoursPerWeek = 18.0
+)
+
+// CheckLimits refuses workday overtime that would take a day or an ISO week past its limit. The totals already include
+// the new request. Rest-day and holiday overtime is outside the limits (PP 35/2021 Article 26(2)), so callers skip it.
+func CheckLimits(dayTotal, weekTotal, maxPerDay, maxPerWeek float64) error {
+	maxPerDay = min(maxPerDay, LegalMaxHoursPerDay)
+	maxPerWeek = min(maxPerWeek, LegalMaxHoursPerWeek)
+	if dayTotal > maxPerDay {
+		return fmt.Errorf("Lembur pada hari itu menjadi %s jam, melebihi batas %s jam per hari", trimHours(dayTotal), trimHours(maxPerDay))
+	}
+	if weekTotal > maxPerWeek {
+		return fmt.Errorf("Lembur pada minggu itu menjadi %s jam, melebihi batas %s jam per minggu", trimHours(weekTotal), trimHours(maxPerWeek))
+	}
+	return nil
+}
+
+func trimHours(h float64) string { return strconv.FormatFloat(h, 'f', -1, 64) }

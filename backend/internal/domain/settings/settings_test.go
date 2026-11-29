@@ -1,6 +1,9 @@
 package settings
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDefaultsAreValid(t *testing.T) {
 	for _, d := range Definitions {
@@ -107,5 +110,83 @@ func TestAttendanceGuardSettings(t *testing.T) {
 	}
 	if got := Resolve(map[string]any{"attendance.holiday_clock_policy": "bogus"})["attendance.holiday_clock_policy"]; got != "reject_unless_overtime_approved" {
 		t.Errorf("an invalid stored value falls back to the default, got %v", got)
+	}
+}
+
+func TestLegalCeilings(t *testing.T) {
+	cases := []struct {
+		key string
+		max float64
+	}{
+		{"loan.max_deduction_percent", 50},
+		{"overtime.max_hours_per_day", 4},
+		{"overtime.max_hours_per_week", 18},
+	}
+	for _, c := range cases {
+		t.Run(c.key, func(t *testing.T) {
+			if _, err := Validate(c.key, c.max); err != nil {
+				t.Errorf("the ceiling itself must be accepted: %v", err)
+			}
+			if _, err := Validate(c.key, c.max+1); err == nil {
+				t.Errorf("above %v must be rejected", c.max)
+			}
+			if got := Resolve(map[string]any{c.key: c.max + 40})[c.key]; got != c.max {
+				t.Errorf("a stored value above the ceiling must read as %v, got %v", c.max, got)
+			}
+			if got := Resolve(map[string]any{c.key: c.max - 0.5})[c.key]; got != c.max-0.5 {
+				t.Errorf("a lower value must be kept, got %v", got)
+			}
+			if w := Warnings(map[string]any{c.key: c.max + 40}); len(w) != 1 || w[0].Key != c.key {
+				t.Errorf("want one warning for %s, got %v", c.key, w)
+			}
+			if w := Warnings(map[string]any{c.key: c.max}); len(w) != 0 {
+				t.Errorf("no warning at the ceiling, got %v", w)
+			}
+		})
+	}
+}
+
+func TestUnappliedPolicy(t *testing.T) {
+	if v, err := Validate("loan.unapplied_deduction_policy", "carry_forward"); err != nil || v != "carry_forward" {
+		t.Errorf("carry_forward must pass: %v %v", v, err)
+	}
+	if _, err := Validate("loan.unapplied_deduction_policy", "refund"); err == nil {
+		t.Error("unknown policy must be rejected")
+	}
+	if got := Resolve(nil)["loan.unapplied_deduction_policy"]; got != "reject_lock" {
+		t.Errorf("default = %v want reject_lock", got)
+	}
+}
+
+func TestAttendanceEvidenceSettings(t *testing.T) {
+	v := Resolve(nil)
+	if v["attendance.geofence_policy"] != "flag" || v["attendance.max_gps_accuracy_m"] != 100 || v["attendance.selfie_policy"] != "off" ||
+		v["attendance.max_devices"] != 2 || v["attendance.evidence_retention_days"] != 90 {
+		t.Errorf("defaults: %v", v)
+	}
+	notice, _ := v["attendance.evidence_notice"].(string)
+	for _, word := range []string{"lokasi", "selfie", "dihapus", "hak"} {
+		if !strings.Contains(strings.ToLower(notice), word) {
+			t.Errorf("the default notice must mention %q", word)
+		}
+	}
+	for _, c := range []struct {
+		key string
+		bad any
+	}{
+		{"attendance.geofence_policy", "block"},
+		{"attendance.max_gps_accuracy_m", 5},
+		{"attendance.evidence_retention_days", 3},
+		{"attendance.evidence_retention_days", 731},
+		{"attendance.selfie_policy", true},
+		{"attendance.evidence_notice", "terlalu pendek"},
+		{"attendance.max_devices", 0},
+	} {
+		if _, err := Validate(c.key, c.bad); err == nil {
+			t.Errorf("%s=%v must be rejected", c.key, c.bad)
+		}
+	}
+	if got, err := Validate("attendance.evidence_notice", "  "+strings.Repeat("a", 60)+"  "); err != nil || got != strings.Repeat("a", 60) {
+		t.Errorf("a valid notice is trimmed: %v %v", got, err)
 	}
 }

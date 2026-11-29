@@ -27,6 +27,10 @@ type periodInputs struct {
 	UnpaidLeave map[string]float64
 	Absent      map[string]float64
 	Previous    map[string]previousTotals
+	// Attendance is filled only when attendance.payroll_integration is on.
+	AttendanceOn    bool
+	AttendanceRules attendance.RuleSet
+	Attendance      map[string]attendance.Summary
 }
 
 type leaveSpan struct {
@@ -280,14 +284,26 @@ func loadPeriodInputs(q execer, w periodWindow, cfg map[string]interface{}, abse
 	for ext, spans := range leaves {
 		in.UnpaidLeave[ext] = unpaidDays(spans, w.Start, w.End, isWorkday)
 	}
-	if absenceEnabled {
+	integration := attendanceIntegrationOn(cfg)
+	if absenceEnabled || integration {
 		now := w.Now
 		if now.IsZero() {
 			now = time.Now()
 		}
 		days := periodWorkdays(w.Start, w.End, businessDate(now, companyZoneOn(q, w.CompanyID)), isWorkday)
-		if in.Absent, err = loadAbsentDays(q, w.CompanyID, w.Start, w.End, days, leaves); err != nil {
-			return in, err
+		if absenceEnabled {
+			if in.Absent, err = loadAbsentDays(q, w.CompanyID, w.Start, w.End, days, leaves); err != nil {
+				return in, err
+			}
+		}
+		if integration {
+			in.AttendanceOn = true
+			if in.AttendanceRules, err = loadAttendanceRuleSetOn(q, w.CompanyID, w.End); err != nil {
+				return in, err
+			}
+			if in.Attendance, err = loadAttendanceSummaries(q, w.CompanyID, "", w.Start, w.End, days, leaves, in.AttendanceRules); err != nil {
+				return in, err
+			}
 		}
 	}
 	if w.Month == 12 {

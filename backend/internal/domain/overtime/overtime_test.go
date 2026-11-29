@@ -63,3 +63,28 @@ func TestCalculateUsesConfiguredMultipliers(t *testing.T) {
 		t.Errorf("total=%d want 800000", res.TotalAmount)
 	}
 }
+
+func TestCheckLimits(t *testing.T) {
+	cases := []struct {
+		name            string
+		day, week       float64
+		maxDay, maxWeek float64
+		wantErr         bool
+	}{
+		{"within", 3, 10, 4, 18, false},
+		{"exactly at the limits", 4, 18, 4, 18, false},
+		{"day over", 4.5, 4.5, 4, 18, true},
+		{"week over", 2, 18.5, 4, 18, true},
+		{"setting above the law is cut to the law (day)", 5, 5, 8, 18, true},
+		{"setting above the law is cut to the law (week)", 3, 30, 4, 40, true},
+		{"stricter setting wins", 3, 3, 2, 18, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := CheckLimits(c.day, c.week, c.maxDay, c.maxWeek)
+			if (err != nil) != c.wantErr {
+				t.Errorf("err=%v wantErr=%v", err, c.wantErr)
+			}
+		})
+	}
+}

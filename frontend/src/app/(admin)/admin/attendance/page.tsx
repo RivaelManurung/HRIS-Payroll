@@ -10,7 +10,11 @@ import { apiFetch, getAuthUser } from "@/lib/api";
 import { can, P } from "@/lib/roles";
 import { ATTENDANCE_STATUS, minutesText } from "@/components/app/attendance-meta";
 import { DatePicker } from "@/components/app/date-picker";
+import { AttendanceAnomaliesTab } from "@/components/app/attendance-anomalies-tab";
+import { AttendanceCorrectionsTab } from "@/components/app/attendance-corrections-tab";
+import { AttendanceDevicesTab } from "@/components/app/attendance-devices-tab";
 import { HolidaysTab } from "@/components/app/holidays-tab";
+import { WorkLocationsTab } from "@/components/app/work-locations-tab";
 import { StatTile } from "@/components/app/dashboard/stat-tile";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -142,7 +146,8 @@ function ShiftsTab({ canManage }: { canManage: boolean }) {
 function Content() {
   const router = useRouter();
   const tabParam = useSearchParams().get("tab");
-  const tab = tabParam === "shifts" || tabParam === "holidays" ? tabParam : "daily";
+  const TABS = ["shifts", "holidays", "locations", "anomalies", "corrections", "devices"];
+  const tab = tabParam && TABS.includes(tabParam) ? tabParam : "daily";
   const canManage = can(getAuthUser(), P.attendanceManage);
   return (
     <div className="w-full space-y-4">
@@ -152,10 +157,18 @@ function Content() {
           <TabsTrigger value="daily">Harian</TabsTrigger>
           <TabsTrigger value="shifts">Shift</TabsTrigger>
           <TabsTrigger value="holidays">Kalender libur</TabsTrigger>
+          <TabsTrigger value="locations">Lokasi kerja</TabsTrigger>
+          <TabsTrigger value="anomalies">Perlu ditinjau</TabsTrigger>
+          <TabsTrigger value="corrections">Koreksi absensi</TabsTrigger>
+          <TabsTrigger value="devices">Perangkat</TabsTrigger>
         </TabsList>
         <TabsContent value="daily" className="mt-4"><DailyTab /></TabsContent>
         <TabsContent value="shifts" className="mt-4"><ShiftsTab canManage={canManage} /></TabsContent>
         <TabsContent value="holidays" className="mt-4"><HolidaysTab canManage={canManage} /></TabsContent>
+        <TabsContent value="locations" className="mt-4"><WorkLocationsTab canManage={canManage} /></TabsContent>
+        <TabsContent value="anomalies" className="mt-4"><AttendanceAnomaliesTab canManage={canManage} /></TabsContent>
+        <TabsContent value="corrections" className="mt-4"><AttendanceCorrectionsTab /></TabsContent>
+        <TabsContent value="devices" className="mt-4"><AttendanceDevicesTab canManage={canManage} /></TabsContent>
       </Tabs>
     </div>
   );

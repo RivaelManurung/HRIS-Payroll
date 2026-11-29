@@ -26,6 +26,17 @@ interface Calculation {
   non_taxable_reimbursement: number;
   net_income: number;
   anomalies?: Array<{ code: string; severity: string; description: string }> | null;
+  attendance?: {
+    work_days: number;
+    present_days: number;
+    late_count: number;
+    late_minutes: number;
+    early_leave_count: number;
+    absent_days: number;
+    rules_version?: string;
+    deductions?: Array<{ code: string; label: string; amount: number }>;
+    allowances?: Array<{ code: string; label: string; amount: number }>;
+  };
 }
 
 interface Detail {
@@ -117,6 +128,29 @@ export default function PayrollItemDetailPage() {
           ["Cuti tidak berbayar", c.unpaid_leave_deduction],
           ["Potongan lain", c.other_deductions],
         ]} />
+        {c.attendance && (
+          <div className="rounded-xl border border-border bg-card p-5">
+            <h3 className="text-sm font-medium text-foreground">Kehadiran</h3>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Hadir {c.attendance.present_days} dari {c.attendance.work_days} hari kerja, terlambat {c.attendance.late_count} kali ({c.attendance.late_minutes} menit), pulang lebih awal {c.attendance.early_leave_count} kali, tidak hadir {c.attendance.absent_days} hari.
+            </p>
+            <dl className="mt-3 divide-y divide-border">
+              {(c.attendance.deductions ?? []).map((d) => (
+                <div key={`d-${d.label}`} className="flex items-center justify-between gap-4 py-2 text-sm">
+                  <dt className="text-muted-foreground">{d.label}<span className="ml-1.5">dipotong setelah pajak</span></dt>
+                  <dd className="text-foreground">{formatRupiah(d.amount)}</dd>
+                </div>
+              ))}
+              {(c.attendance.allowances ?? []).map((a) => (
+                <div key={`a-${a.label}`} className="flex items-center justify-between gap-4 py-2 text-sm">
+                  <dt className="text-muted-foreground">{a.label}<span className="ml-1.5">tunjangan tidak tetap, kena pajak</span></dt>
+                  <dd className="text-foreground">{formatRupiah(a.amount)}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-3 text-sm text-muted-foreground">{c.attendance.rules_version ? `Aturan payroll absensi sejak ${c.attendance.rules_version}.` : "Tidak ada aturan payroll absensi yang berlaku pada periode ini."}</p>
+          </div>
+        )}
         <Section title="Beban perusahaan (tidak memotong gaji)" rows={[
           ["JHT", b.jht_employer ?? 0],
           ["JP", b.jp_employer ?? 0],
