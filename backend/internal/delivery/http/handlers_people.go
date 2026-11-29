@@ -116,13 +116,15 @@ func (s *Server) distinctValues(companyID, column string) []string {
 }
 
 type payrollHistoryRow struct {
-	Period string `json:"period"`
-	Status string `json:"period_status"`
-	Gross  int64  `json:"gross_income"`
-	BPJS   int64  `json:"bpjs_employee"`
-	PPh21  int64  `json:"pph21_amount"`
-	Loan   int64  `json:"loan_deduction"`
-	Net    int64  `json:"net_income"`
+	PeriodID string `json:"period_id"`
+	ItemID   string `json:"item_id"`
+	Period   string `json:"period"`
+	Status   string `json:"period_status"`
+	Gross    int64  `json:"gross_income"`
+	BPJS     int64  `json:"bpjs_employee"`
+	PPh21    int64  `json:"pph21_amount"`
+	Loan     int64  `json:"loan_deduction"`
+	Net      int64  `json:"net_income"`
 }
 
 type leaveBalanceRow struct {
@@ -189,17 +191,18 @@ func (s *Server) HandleGetPerson(w http.ResponseWriter, r *http.Request) {
 
 	history := []payrollHistoryRow{}
 	if rows, err := s.DB.Query(`
-		SELECT pp.name, pp.status, pi.gross_income, pi.bpjs_employee, pi.pph21_amount, pi.loan_deduction, pi.net_income
+		SELECT pp.id::text, pi.id::text, pp.name, pp.status, pi.gross_income, pi.bpjs_employee, pi.pph21_amount, pi.loan_deduction, pi.net_income
 		FROM payroll_items pi
 		JOIN employee_snapshots es ON es.id = pi.employee_snapshot_id
 		JOIN payroll_runs pr ON pr.id = pi.run_id
 		JOIN payroll_periods pp ON pp.id = pr.period_id
 		WHERE pp.company_id = $1 AND es.employee_external_id = $2
+		  AND pr.id = (SELECT r2.id FROM payroll_runs r2 WHERE r2.period_id = pp.id ORDER BY r2.run_at DESC LIMIT 1)
 		ORDER BY pp.year DESC, pp.month DESC`, claims.CompanyID, ext); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var h payrollHistoryRow
-			if rows.Scan(&h.Period, &h.Status, &h.Gross, &h.BPJS, &h.PPh21, &h.Loan, &h.Net) == nil {
+			if rows.Scan(&h.PeriodID, &h.ItemID, &h.Period, &h.Status, &h.Gross, &h.BPJS, &h.PPh21, &h.Loan, &h.Net) == nil {
 				history = append(history, h)
 			}
 		}

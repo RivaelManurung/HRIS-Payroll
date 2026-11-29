@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { downloadFile } from "@/lib/download";
@@ -21,6 +21,8 @@ import { CompensationTab } from "@/components/app/compensation-tab";
 import { StatTile } from "@/components/app/dashboard/stat-tile";
 
 interface PayrollRow {
+  period_id: string;
+  item_id: string;
   period: string;
   period_status: string;
   gross_income: number;
@@ -66,6 +68,8 @@ function Field({ label, value }: { label: string; value: string }) {
 
 export default function EmployeeDetailPage() {
   const { ext } = useParams<{ ext: string }>();
+  const router = useRouter();
+  const canOpenPayroll = can(getAuthUser(), P.payrollView);
   const [person, setPerson] = useState<Person | null>(null);
   const [missing, setMissing] = useState(false);
 
@@ -154,17 +158,27 @@ export default function EmployeeDetailPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {person.payroll_history.map((h) => (
-                  <TableRow key={h.period} className="hover:bg-muted/50/60">
+                {person.payroll_history.map((h) => {
+                  const open = () => router.push(`/admin/payroll/${h.period_id}/${h.item_id}`);
+                  return (
+                  <TableRow
+                    key={h.item_id}
+                    className={canOpenPayroll ? "cursor-pointer hover:bg-accent focus-visible:bg-accent focus-visible:outline-none" : "hover:bg-muted/50"}
+                    tabIndex={canOpenPayroll ? 0 : undefined}
+                    onClick={canOpenPayroll ? open : undefined}
+                    onKeyDown={canOpenPayroll ? (e) => e.key === "Enter" && open() : undefined}
+                    aria-label={canOpenPayroll ? `Buka rincian ${h.period}` : undefined}
+                  >
                     <TableCell className="px-4 text-sm text-foreground">{h.period}</TableCell>
                     <TableCell className="text-sm text-muted-foreground">{STATUS_LABEL[h.period_status] ?? h.period_status}</TableCell>
                     <TableCell className="text-right text-sm text-foreground">{formatRupiah(h.gross_income)}</TableCell>
                     <TableCell className="text-right text-sm text-foreground">{formatRupiah(h.bpjs_employee)}</TableCell>
                     <TableCell className="text-right text-sm text-foreground">{formatRupiah(h.pph21_amount)}</TableCell>
                     <TableCell className="text-right text-sm text-foreground">{formatRupiah(h.loan_deduction)}</TableCell>
-                    <TableCell className="px-4 text-right text-sm font-medium text-foreground">{formatRupiah(h.net_income)}</TableCell>
+                    <TableCell className={`px-4 text-right text-sm font-medium ${h.net_income < 0 ? "text-destructive" : "text-foreground"}`}>{formatRupiah(h.net_income)}</TableCell>
                   </TableRow>
-                ))}
+                  );
+                })}
                 {person.payroll_history.length === 0 && (
                   <TableRow className="hover:bg-transparent">
                     <TableCell colSpan={7} className="py-10 text-center text-sm text-muted-foreground">Belum ada riwayat payroll.</TableCell>
