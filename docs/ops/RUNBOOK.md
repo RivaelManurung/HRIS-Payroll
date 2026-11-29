@@ -10,6 +10,7 @@ Hanya prosedur yang sudah dicoba pada database sementara. Jangan menjalankan per
 | `DATABASE_URL` | ya | Tanpa nilai bawaan di production dan di `cmd/migrate`. |
 | `APP_URL` | ya | URL publik aplikasi. |
 | `CORS_ALLOWED_ORIGINS` | ya | Daftar origin dipisah koma. |
+| `ATTENDANCE_STORAGE_DIR` | tidak | Folder privat selfie absen (bawaan `storage/attendance`); wajib volume persisten bila memakai selfie. |
 | `JWT_SECRET` | ya | Minimal 32 karakter, bukan nilai bawaan pengembangan. |
 | `DATA_ENCRYPTION_KEY` | ya | Tepat 32 karakter, bukan nilai bawaan. Mengganti nilainya membuat data terenkripsi (NPWP, rekening, NIK) tidak terbaca. |
 | `DEMO_PASSWORD_LOGIN` | tidak boleh `true` | API menolak start jika menyala di production. |
@@ -35,6 +36,10 @@ Baris lama (`employee_snapshots.bank_account_no`, `employee_snapshots.npwp`, `em
 3. Terapkan: tambahkan `-apply`. Seluruh perubahan berjalan dalam satu transaksi (gagal berarti tidak ada yang berubah) dan idempoten: nilai yang sudah berformat ciphertext dilewati, jadi aman diulang.
 4. Dengan `APP_ENV=production`, `-apply` menolak jalan bila kunci masih nilai cadangan pengembangan.
 5. Rotasi kunci belum didukung alat ini. Mengganti `DATA_ENCRYPTION_KEY` membuat seluruh nilai terenkripsi tak terbaca (dan `nik_hash` tidak cocok). Rotasi memerlukan dekripsi dengan kunci lama lalu enkripsi ulang dengan kunci baru, dan hash NIK dihitung ulang; rencanakan sebagai pekerjaan terpisah dengan cadangan.
+
+## Bukti kehadiran (privasi dan retensi)
+
+Lokasi, selfie, dan perangkat saat absen memiliki masa simpan dan prosedur sendiri; lihat [ATTENDANCE_PRIVACY.md](ATTENDANCE_PRIVACY.md). Selfie disimpan di `ATTENDANCE_STORAGE_DIR` (bawaan `storage/attendance`, folder privat, jangan disajikan statis dan masukkan ke cadangan berkas). Jadwalkan `go run ./cmd/migrate purge-attendance-evidence --apply` (dry-run tanpa `--apply`).
 
 ## Instal bersih
 

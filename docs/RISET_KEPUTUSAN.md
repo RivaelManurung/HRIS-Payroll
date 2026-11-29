@@ -2,6 +2,21 @@
 
 Tanggal: 2026-11-29 · Dasar: empat riset read-only (regulasi dengan sumber, keadaan kode, praktik absensi, celah absensi). Belum ada kode yang diubah. Laporan lengkap ada di Lampiran A–D (kecuali dikutip, isinya bahasa Indonesia).
 
+## Status pelaksanaan (2026-11-29)
+
+| Bagian | Hasil |
+|---|---|
+| Absensi tahap 1–2 | Selesai: penjaga aturan di tombol absen, zona waktu per perusahaan, kalender libur yang dikelola, shift lintas tengah malam (migrasi 067–070) |
+| Absensi tahap 3 | Selesai: lokasi kerja dan geofence (bawaan: ditandai untuk ditinjau), selfie sebagai bukti tanpa pencocokan wajah, pengikatan perangkat ringan, persetujuan data pribadi, kejadian absen append-only, retensi (alat CLI), batas laju (migrasi 074–078). Panduan privasi di `docs/ops/ATTENDANCE_PRIVACY.md` |
+| Absensi tahap 4–5 | Selesai: koreksi berpersetujuan dengan riwayat append-only, absensi terkunci saat periode payroll locked/paid (aplikasi + trigger), perhitungan ditandai basi saat absensi berubah, potongan terlambat/pulang cepat dan tunjangan per hari hadir sebagai aturan berversi (bawaan mati), verifikasi lembur dari absensi (bawaan mati) (migrasi 079–085). Panduan di `docs/ops/ATTENDANCE_PAYROLL.md` |
+| Absensi tahap 6 | Selesai: Tim hari ini (atasan), rekap bulanan HR dengan ekspor CSV/XLSX, ringkasan bulan ini di portal |
+| Butir 7 (saldo cuti negatif) | Selesai: `allow_negative`, `max_negative`, `balance_mode` per tipe cuti; SICK tanpa batas saldo (migrasi 071) |
+| Butir 8 (batas potongan utang) dan batas lembur | Selesai: potongan utang maks 50%, lembur maks 4 jam/hari dan 18 jam/minggu; nilai tersimpan di atas batas dipotong saat dibaca |
+| Butir 9 (sisa potongan pinjaman) | Selesai: `loan.unapplied_deduction_policy` = `reject_lock` (bawaan) atau `carry_forward` (migrasi 072) |
+| Butir 12 (batas pengaturan lain) | **Belum**: nilai hukumnya belum terverifikasi. Daftar yang harus dicek: `thr.multiplier`, `thr.min_service_months`, `payroll.non_npwp_surcharge`, `payroll.overtime_hourly_divisor`, `contract.pkwt_max_months`, `contract.probation_max_months` |
+| Butir 1, 2, 3, 4, 5, 6, 10, 11 | **Belum**: lihat daftar keputusan di bagian 1 (PTKP K/I dan pemetaan TER, dasar upah lembur, bug lembur hari libur nasional, pesangon, prorata, ambang persetujuan kedua, pemutihan utang, data dev) |
+
+
 ## Cara membaca
 
 Setiap hal diberi satu dari tiga label:
