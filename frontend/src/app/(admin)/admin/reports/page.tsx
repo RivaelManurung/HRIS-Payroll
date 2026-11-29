@@ -11,6 +11,7 @@ import { formatRupiah } from "@/lib/formatters";
 import { can, P } from "@/lib/roles";
 import { PeriodSelect, usePeriods } from "@/components/app/period-select";
 import { UrlTabs } from "@/components/app/url-tabs";
+import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { PdfPreviewDialog } from "@/components/app/pdf-preview-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -403,6 +404,7 @@ interface ScheduledReport {
 function ScheduledReportsTab() {
   const [schedules, setSchedules] = useState<ScheduledReport[]>([]);
   const [open, setOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<ScheduledReport | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   // Form states
@@ -463,10 +465,10 @@ function ScheduledReportsTab() {
   };
 
   const deleteSchedule = async (id: string) => {
-    if (!confirm("Hapus jadwal laporan otomatis ini?")) return;
     try {
       await apiFetch(`/api/admin/reports/scheduled/${id}`, { method: "DELETE" });
       toast.success("Jadwal laporan berhasil dihapus");
+      setDeleteTarget(null);
       load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Gagal menghapus jadwal");
@@ -624,8 +626,9 @@ function ScheduledReportsTab() {
                       variant="outline"
                       size="sm"
                       className="h-8 text-xs bg-card text-destructive border-destructive/30 hover:bg-destructive/10"
-                      onClick={() => deleteSchedule(s.id)}
+                      onClick={() => setDeleteTarget(s)}
                       title="Hapus jadwal"
+                      aria-label={`Hapus jadwal ${s.name}`}
                     >
                       <Trash2 className="size-3.5" />
                     </Button>
@@ -643,6 +646,15 @@ function ScheduledReportsTab() {
           </TableBody>
         </Table>
       </div>
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(o) => !o && setDeleteTarget(null)}
+        title="Hapus jadwal laporan?"
+        description={`Jadwal "${deleteTarget?.name ?? ""}" dihapus dan tidak bisa dikembalikan. Laporan yang sudah diunduh tidak terpengaruh.`}
+        confirmLabel="Hapus jadwal"
+        destructive
+        onConfirm={() => (deleteTarget ? deleteSchedule(deleteTarget.id) : undefined)}
+      />
     </div>
   );
 }
