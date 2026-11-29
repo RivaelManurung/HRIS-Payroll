@@ -58,22 +58,15 @@ func (s *Server) shiftFor(companyID, ext string, date time.Time) (shiftRow, erro
 	return sh, err
 }
 
-func (s *Server) isWorkday(companyID string, date time.Time) bool {
+func (s *Server) isWorkday(companyID string, date time.Time) (bool, error) {
 	cfg := s.loadSettings(companyID)
 	sat, _ := cfg["overtime.saturday_is_rest_day"].(bool)
 	if overtime.DayTypeFor(date, sat) != overtime.Workday {
-		return false
+		return false, nil
 	}
 	var holiday bool
-	_ = s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM holidays WHERE date = $1 AND (company_id IS NULL OR company_id = $2))`, date, companyID).Scan(&holiday)
-	return !holiday
-}
-
-func (s *Server) onLeave(companyID, ext string, date time.Time) bool {
-	var leave bool
-	_ = s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM leave_requests WHERE company_id = $1 AND employee_external_id = $2
-		AND status = 'approved' AND start_date <= $3 AND end_date >= $3)`, companyID, ext, date).Scan(&leave)
-	return leave
+	err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM holidays WHERE date = $1 AND (company_id IS NULL OR company_id = $2))`, date, companyID), &holiday)
+	return !holiday, err
 }
 
 type recordView struct {
@@ -224,17 +217,27 @@ func (s *Server) HandleAttendanceDaily(w http.ResponseWriter, r *http.Request) {
 		}
 		date = d
 	}
-	workday := s.isWorkday(claims.CompanyID, date)
+	workday, err := s.isWorkday(claims.CompanyID, date)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
 	dayOver := date.Before(localDate(time.Now()))
 
-	rows, err := s.DB.Query(`
+	listQuery := `
 		SELECT e.employee_external_id, e.name, COALESCE(e.department, ''), a.clock_in, a.clock_out, COALESCE(a.late_minutes, 0), COALESCE(a.early_leave_minutes, 0),
 		       EXISTS (SELECT 1 FROM leave_requests l WHERE l.company_id = e.company_id AND l.employee_external_id = e.employee_external_id
 		               AND l.status = 'approved' AND l.start_date <= $2 AND l.end_date >= $2)
 		FROM employee_snapshots e
 		LEFT JOIN attendance_records a ON a.company_id = e.company_id AND a.employee_external_id = e.employee_external_id AND a.work_date = $2
-		WHERE e.company_id = $1 AND e.period_id IS NULL AND e.is_active AND e.join_date <= $2
-		ORDER BY e.name`, claims.CompanyID, date)
+		WHERE e.company_id = $1 AND e.period_id IS NULL AND e.is_active AND e.join_date <= $2`
+	listArgs := []interface{}{claims.CompanyID, date}
+	page := pageOf(r, maxPageLimit)
+	if !s.setTotal(w, r, page, listQuery, listArgs) {
+		return
+	}
+	paged, pagedArgs := page.withPage(listQuery, `e.name, e.employee_external_id`, listArgs)
+	rows, err := s.DB.Query(paged, pagedArgs...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal memuat kehadiran")
 		return
@@ -273,18 +276,26 @@ func (s *Server) HandleAttendanceTrend(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]interface{}{}
 	for i := days - 1; i >= 0; i-- {
 		d := end.AddDate(0, 0, -i)
-		if !s.isWorkday(claims.CompanyID, d) {
+		workday, err := s.isWorkday(claims.CompanyID, d)
+		if err != nil {
+			internalError(w, r, err)
+			return
+		}
+		if !workday {
 			continue
 		}
 		var expected, present int
-		_ = s.DB.QueryRow(`
+		if err := scanOptional(s.DB.QueryRow(`
 			SELECT COUNT(*) FILTER (WHERE NOT on_leave), COUNT(*) FILTER (WHERE clocked)
 			FROM (SELECT EXISTS (SELECT 1 FROM leave_requests l WHERE l.company_id = e.company_id AND l.employee_external_id = e.employee_external_id
 			                     AND l.status = 'approved' AND l.start_date <= $2 AND l.end_date >= $2) AS on_leave,
 			             EXISTS (SELECT 1 FROM attendance_records a WHERE a.company_id = e.company_id AND a.employee_external_id = e.employee_external_id
 			                     AND a.work_date = $2 AND a.clock_in IS NOT NULL) AS clocked
 			      FROM employee_snapshots e WHERE e.company_id = $1 AND e.period_id IS NULL AND e.is_active AND e.join_date <= $2) x`,
-			claims.CompanyID, d).Scan(&expected, &present)
+			claims.CompanyID, d), &expected, &present); err != nil {
+			internalError(w, r, err)
+			return
+		}
 		rate := 0.0
 		if expected > 0 {
 			rate = float64(present) / float64(expected) * 100
@@ -328,8 +339,11 @@ func (s *Server) HandleCorrectAttendance(w http.ResponseWriter, r *http.Request)
 		outMin = m
 	}
 	var ok bool
-	_ = s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL AND is_active)`,
-		claims.CompanyID, in.EmployeeID).Scan(&ok)
+	if err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL AND is_active)`,
+		claims.CompanyID, in.EmployeeID), &ok); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusBadRequest, "Karyawan aktif tidak ditemukan")
 		return
@@ -471,9 +485,12 @@ func (s *Server) HandleAssignShift(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ok bool
-	_ = s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM shifts WHERE id = $1::uuid AND company_id = $2 AND is_active)
+	if err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM shifts WHERE id = $1::uuid AND company_id = $2 AND is_active)
 		AND EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $2 AND employee_external_id = $3 AND period_id IS NULL AND is_active)`,
-		in.ShiftID, claims.CompanyID, in.EmployeeID).Scan(&ok)
+		in.ShiftID, claims.CompanyID, in.EmployeeID), &ok); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusBadRequest, "Shift aktif atau karyawan aktif tidak ditemukan")
 		return

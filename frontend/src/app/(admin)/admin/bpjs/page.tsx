@@ -70,11 +70,11 @@ export default function BpjsPage() {
       toast.error(e instanceof Error ? e.message : "Gagal mengunduh"));
 
   const exportSipp = () =>
-    downloadCsv(`/api/admin/bpjs/export-sipp?period_id=${periodId}`, `SIPP_${data?.period.name.replace(/\s+/g, "_") ?? periodId}.csv`).catch((e) =>
+    downloadCsv(`/api/admin/bpjs/export-sipp?period=${periodId}`, `SIPP_${data?.period.name.replace(/\s+/g, "_") ?? periodId}.csv`).catch((e) =>
       toast.error(e instanceof Error ? e.message : "Gagal mengunduh file SIPP"));
 
   const exportEdabu = () =>
-    downloadCsv(`/api/admin/bpjs/export-edabu?period_id=${periodId}`, `eDabu_${data?.period.name.replace(/\s+/g, "_") ?? periodId}.csv`).catch((e) =>
+    downloadCsv(`/api/admin/bpjs/export-edabu?period=${periodId}`, `eDabu_${data?.period.name.replace(/\s+/g, "_") ?? periodId}.csv`).catch((e) =>
       toast.error(e instanceof Error ? e.message : "Gagal mengunduh file e-Dabu"));
 
   return (

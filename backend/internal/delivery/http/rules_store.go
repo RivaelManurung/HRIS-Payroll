@@ -45,15 +45,17 @@ func (b bpjsRates) rule(jkkClass int) bpjs.Rule {
 
 // ruleSets is every statutory rule set in force on one date, each with the effective date of the version used.
 type ruleSets struct {
-	AsOf         time.Time
-	TER          map[string][]tax.TERTier
-	TERFrom      string
-	Brackets     []tax.TaxBracket
-	BracketsFrom string
-	PTKP         map[string]int64
-	PTKPFrom     string
-	BPJS         bpjsRates
-	BPJSFrom     string
+	AsOf             time.Time
+	TER              map[string][]tax.TERTier
+	TERFrom          string
+	Brackets         []tax.TaxBracket
+	BracketsFrom     string
+	PTKP             map[string]int64
+	PTKPFrom         string
+	BPJS             bpjsRates
+	BPJSFrom         string
+	Occupational     tax.OccupationalRule
+	OccupationalFrom string
 }
 
 // latestRuleVersion returns the newest effective_start on or before asOf. table is always one of the four constants below.
@@ -70,7 +72,7 @@ func latestRuleVersion(q execer, table string, asOf time.Time) (string, error) {
 }
 
 var ruleKindLabel = map[string]string{
-	"ter_rates": "tarif TER", "pph21_brackets": "tarif Pasal 17", "ptkp_values": "PTKP", "bpjs_rules": "BPJS",
+	"ter_rates": "tarif TER", "pph21_brackets": "tarif Pasal 17", "ptkp_values": "PTKP", "bpjs_rules": "BPJS", "occupational_cost_rules": "biaya jabatan",
 }
 
 func loadRuleSetsOn(q execer, asOf time.Time) (ruleSets, error) {
@@ -151,6 +153,15 @@ func loadRuleSetsOn(q execer, asOf time.Time) (ruleSets, error) {
 		FROM bpjs_rules WHERE effective_start = $1::date`, rs.BPJSFrom).Scan(
 		&b.JHTEmployee, &b.JHTEmployer, &b.JPEmployee, &b.JPEmployer, &b.JPCeiling, &b.JKMEmployer,
 		&b.JKK[0], &b.JKK[1], &b.JKK[2], &b.JKK[3], &b.JKK[4], &b.KesEmployee, &b.KesEmployer, &b.KesCeiling)
+	if err != nil {
+		return rs, err
+	}
+
+	if rs.OccupationalFrom, err = latestRuleVersion(q, "occupational_cost_rules", asOf); err != nil {
+		return rs, err
+	}
+	err = q.QueryRow(`SELECT rate::float8, monthly_cap, annual_cap FROM occupational_cost_rules WHERE effective_start = $1::date`, rs.OccupationalFrom).
+		Scan(&rs.Occupational.Rate, &rs.Occupational.MonthlyCap, &rs.Occupational.AnnualCap)
 	return rs, err
 }
 
@@ -180,16 +191,17 @@ func loadRulesBundleOn(q execer, companyID string, asOf time.Time) (payroll.Rule
 		TERTiers:             rs.TER,
 		TaxBrackets:          rs.Brackets,
 		PTKPValues:           rs.PTKP,
+		Occupational:         rs.Occupational,
 		NonNpwpSurchargeRate: num(cfg, "payroll.non_npwp_surcharge") / 100,
 		UnpaidLeaveDivisor:   int(num(cfg, "payroll.unpaid_leave_divisor")),
 		Settings:             cfg,
 		Version: payroll.RulesVersion{
-			TER: rs.TERFrom, Pasal17: rs.BracketsFrom, PTKP: rs.PTKPFrom, BPJS: rs.BPJSFrom, JKKClass: class,
+			TER: rs.TERFrom, Pasal17: rs.BracketsFrom, PTKP: rs.PTKPFrom, BPJS: rs.BPJSFrom, Occupational: rs.OccupationalFrom, JKKClass: class,
 		},
 	}, nil
 }
 
 // versionLabel is the rule versions in one audit-friendly value.
 func (rs ruleSets) versionLabel() map[string]string {
-	return map[string]string{"ter": rs.TERFrom, "pasal17": rs.BracketsFrom, "ptkp": rs.PTKPFrom, "bpjs": rs.BPJSFrom}
+	return map[string]string{"ter": rs.TERFrom, "pasal17": rs.BracketsFrom, "ptkp": rs.PTKPFrom, "bpjs": rs.BPJSFrom, "biaya_jabatan": rs.OccupationalFrom}
 }

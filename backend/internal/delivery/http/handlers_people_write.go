@@ -110,7 +110,9 @@ func (s *Server) validatePerson(tx *sql.Tx, companyID string, in *personInput, c
 			return 0, ""
 		}
 		var ok bool
-		_ = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM `+table+` WHERE id = $1::uuid AND company_id = $2 AND is_active)`, *id, companyID).Scan(&ok)
+		if err := scanOptional(tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM `+table+` WHERE id = $1::uuid AND company_id = $2 AND is_active)`, *id, companyID), &ok); err != nil {
+			return http.StatusInternalServerError, "Gagal memeriksa " + label
+		}
 		if !ok {
 			return http.StatusBadRequest, label + " tidak ditemukan atau nonaktif"
 		}
@@ -127,8 +129,10 @@ func (s *Server) validatePerson(tx *sql.Tx, companyID string, in *personInput, c
 			return http.StatusBadRequest, "Atasan tidak boleh diri sendiri"
 		}
 		var ok bool
-		_ = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1
-			AND employee_external_id = $2 AND period_id IS NULL)`, companyID, *in.ManagerID).Scan(&ok)
+		if err := scanOptional(tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1
+			AND employee_external_id = $2 AND period_id IS NULL)`, companyID, *in.ManagerID), &ok); err != nil {
+			return http.StatusInternalServerError, "Gagal memeriksa atasan"
+		}
 		if !ok {
 			return http.StatusBadRequest, "Atasan tidak ditemukan"
 		}

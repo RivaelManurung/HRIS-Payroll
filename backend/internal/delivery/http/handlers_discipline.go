@@ -65,7 +65,12 @@ func (s *Server) HandleListDiscipline(w http.ResponseWriter, r *http.Request) {
 		query += ` AND d.employee_external_id = $2`
 		args = append(args, ext)
 	}
-	rows, err := s.DB.Query(query+` ORDER BY d.issued_date DESC LIMIT 300`, args...)
+	page := pageOf(r, 300)
+	if !s.setTotal(w, r, page, query, args) {
+		return
+	}
+	paged, pagedArgs := page.withPage(query, `d.issued_date DESC`, args)
+	rows, err := s.DB.Query(paged, pagedArgs...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal memuat tindakan disiplin")
 		return
@@ -134,8 +139,11 @@ func (s *Server) HandleCreateDiscipline(w http.ResponseWriter, r *http.Request) 
 	}
 	defer tx.Rollback()
 	var ok bool
-	_ = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL AND is_active FOR UPDATE)`,
-		claims.CompanyID, in.EmployeeID).Scan(&ok)
+	if err := scanOptional(tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL AND is_active FOR UPDATE)`,
+		claims.CompanyID, in.EmployeeID), &ok); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusBadRequest, "Karyawan aktif tidak ditemukan")
 		return

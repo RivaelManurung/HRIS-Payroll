@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { homeFor } from "@/lib/roles";
-import { apiFetch, setAuthSession, UserSession } from "@/lib/api";
+import { apiFetch, PASSWORD_PAGE, setAuthSession, UserSession } from "@/lib/api";
 
 const SHOW_DEMO = process.env.NEXT_PUBLIC_DEMO_LOGIN === "true";
 const DEMO_PASSWORD = "password123";
@@ -40,13 +40,13 @@ export default function LoginPage() {
     setError(null);
 
     try {
-      const res = await apiFetch<{ token: string; user: UserSession; permissions: string[] }>("/api/auth/login", {
+      const res = await apiFetch<{ user: UserSession; permissions: string[]; must_change_password?: boolean }>("/api/auth/login", {
         method: "POST",
         body: JSON.stringify({ email, password }),
       });
-      const session = { ...res.user, permissions: res.permissions };
-      setAuthSession(res.token, session);
-      router.push(homeFor(session));
+      const session = { ...res.user, permissions: res.permissions, must_change_password: res.must_change_password === true };
+      setAuthSession(session);
+      router.push(session.must_change_password ? PASSWORD_PAGE : homeFor(session));
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : "Email atau kata sandi salah.");
       setLoading(false);

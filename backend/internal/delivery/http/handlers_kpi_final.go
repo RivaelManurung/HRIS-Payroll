@@ -1,12 +1,14 @@
 package http
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"sort"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/lib/pq"
 
 	"sistem-payroll/backend/internal/domain/kpi"
 )
@@ -28,6 +30,88 @@ func (s *Server) loadGradeScales(q execer, companyID string) ([]kpi.GradeScale, 
 			return nil, err
 		}
 		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// cycleResults collects one row per assignment so the results go in with a single statement.
+type cycleResults struct {
+	ids, grade, detail             []string
+	raw, base, final, points, mult []float64
+	blocked                        []bool
+}
+
+func (r *cycleResults) add(id string, raw, base, final, points float64, detail, grade string, mult float64, blocked bool) {
+	r.ids, r.raw, r.base, r.final, r.points = append(r.ids, id), append(r.raw, raw), append(r.base, base), append(r.final, final), append(r.points, points)
+	r.detail, r.grade, r.mult, r.blocked = append(r.detail, detail), append(r.grade, grade), append(r.mult, mult), append(r.blocked, blocked)
+}
+
+type assignmentItems struct {
+	items        []kpi.ItemScore
+	missingScore bool
+}
+
+func loadPenaltyRules(q execer, companyID string) (map[string]kpi.Penalty, error) {
+	rows, err := q.Query(`SELECT kind, points, blocks_bonus FROM kpi_penalty_rules WHERE company_id = $1`, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	rules := map[string]kpi.Penalty{}
+	for rows.Next() {
+		var p kpi.Penalty
+		if err := rows.Scan(&p.Kind, &p.Points, &p.BlocksBonus); err != nil {
+			return nil, err
+		}
+		rules[p.Kind] = p
+	}
+	return rules, rows.Err()
+}
+
+// loadCycleItemScores reads every supervisor score of the cycle in one statement, keyed by assignment.
+func loadCycleItemScores(q execer, cycleID string) (map[string]assignmentItems, error) {
+	rows, err := q.Query(`SELECT assignment_id::text, indicator, weight, supervisor_score FROM kpi_scores
+		WHERE assignment_id IN (SELECT id FROM kpi_assignments WHERE cycle_id = $1::uuid)`, cycleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]assignmentItems{}
+	for rows.Next() {
+		var aid string
+		var it kpi.ItemScore
+		var score sql.NullFloat64
+		if err := rows.Scan(&aid, &it.Indicator, &it.Weight, &score); err != nil {
+			return nil, err
+		}
+		cur := out[aid]
+		if !score.Valid {
+			cur.missingScore = true
+		}
+		it.SupervisorScore = score.Float64
+		cur.items = append(cur.items, it)
+		out[aid] = cur
+	}
+	return out, rows.Err()
+}
+
+// loadCycleDisciplineKinds returns, per employee of the cycle, the active disciplinary kinds overlapping the cycle year.
+func loadCycleDisciplineKinds(q execer, companyID, cycleID string, year int) (map[string][]string, error) {
+	rows, err := q.Query(`SELECT employee_external_id, kind FROM disciplinary_cases
+		WHERE company_id = $1 AND revoked_at IS NULL AND issued_date <= make_date($3, 12, 31) AND valid_until >= make_date($3, 1, 1)
+		  AND employee_external_id IN (SELECT employee_external_id FROM kpi_assignments WHERE cycle_id = $2::uuid)
+		ORDER BY issued_date`, companyID, cycleID, year)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var ext, kind string
+		if err := rows.Scan(&ext, &kind); err != nil {
+			return nil, err
+		}
+		out[ext] = append(out[ext], kind)
 	}
 	return out, rows.Err()
 }
@@ -58,19 +142,11 @@ func (s *Server) HandleFinalizeKpiCycle(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusConflict, "Skala nilai KPI belum valid. Perbaiki di Pengaturan KPI.")
 		return
 	}
-	rules := map[string]kpi.Penalty{}
-	rr, err := tx.Query(`SELECT kind, points, blocks_bonus FROM kpi_penalty_rules WHERE company_id = $1`, c.CompanyID)
+	rules, err := loadPenaltyRules(tx, c.CompanyID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal memuat aturan hukuman")
+		internalError(w, r, err)
 		return
 	}
-	for rr.Next() {
-		var p kpi.Penalty
-		if rr.Scan(&p.Kind, &p.Points, &p.BlocksBonus) == nil {
-			rules[p.Kind] = p
-		}
-	}
-	rr.Close()
 
 	type target struct {
 		id, ext string
@@ -79,40 +155,51 @@ func (s *Server) HandleFinalizeKpiCycle(w http.ResponseWriter, r *http.Request) 
 	var targets []target
 	ar, err := tx.Query(`SELECT id::text, employee_external_id, status, calibrated_score FROM kpi_assignments WHERE cycle_id = $1::uuid ORDER BY employee_external_id`, id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal memuat penugasan")
+		internalError(w, r, err)
 		return
 	}
 	pending := 0
 	for ar.Next() {
 		var t target
 		var st string
-		if ar.Scan(&t.id, &t.ext, &st, &t.cal) == nil {
-			if st != "reviewed" {
-				pending++
-			}
-			targets = append(targets, t)
+		if err := ar.Scan(&t.id, &t.ext, &st, &t.cal); err != nil {
+			ar.Close()
+			internalError(w, r, err)
+			return
 		}
+		if st != "reviewed" {
+			pending++
+		}
+		targets = append(targets, t)
 	}
 	ar.Close()
+	if err := ar.Err(); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if pending > 0 {
 		writeError(w, http.StatusConflict, fmt.Sprintf("%d penugasan belum selesai dinilai atasan", pending))
 		return
 	}
 
+	itemsByAssignment, err := loadCycleItemScores(tx, id)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	kindsByEmployee, err := loadCycleDisciplineKinds(tx, c.CompanyID, id, year)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+
+	var res cycleResults
 	for _, t := range targets {
-		sr, err := tx.Query(`SELECT indicator, weight, supervisor_score FROM kpi_scores WHERE assignment_id = $1::uuid`, t.id)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "Gagal memuat nilai")
+		items, complete := itemsByAssignment[t.id].items, !itemsByAssignment[t.id].missingScore
+		if !complete {
+			writeError(w, http.StatusConflict, "Penilaian "+t.ext+": nilai atasan belum lengkap")
 			return
 		}
-		var items []kpi.ItemScore
-		for sr.Next() {
-			var it kpi.ItemScore
-			if sr.Scan(&it.Indicator, &it.Weight, &it.SupervisorScore) == nil {
-				items = append(items, it)
-			}
-		}
-		sr.Close()
 		raw, err := kpi.CalculateWeightedScore(items)
 		if err != nil {
 			writeError(w, http.StatusConflict, "Penilaian "+t.ext+": "+err.Error())
@@ -124,22 +211,12 @@ func (s *Server) HandleFinalizeKpiCycle(w http.ResponseWriter, r *http.Request) 
 		}
 		var penalties []kpi.Penalty
 		var parts []string
-		dr, err := tx.Query(`SELECT kind FROM disciplinary_cases WHERE company_id = $1 AND employee_external_id = $2 AND revoked_at IS NULL
-			AND issued_date <= make_date($3, 12, 31) AND valid_until >= make_date($3, 1, 1) ORDER BY issued_date`, c.CompanyID, t.ext, year)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "Gagal memuat tindakan disiplin")
-			return
-		}
-		for dr.Next() {
-			var kind string
-			if dr.Scan(&kind) == nil {
-				if p, ok := rules[kind]; ok {
-					penalties = append(penalties, p)
-					parts = append(parts, fmt.Sprintf("%s (-%g)", disciplineLabel[kind], p.Points))
-				}
+		for _, kind := range kindsByEmployee[t.ext] {
+			if p, ok := rules[kind]; ok {
+				penalties = append(penalties, p)
+				parts = append(parts, fmt.Sprintf("%s (-%g)", disciplineLabel[kind], p.Points))
 			}
 		}
-		dr.Close()
 		final, points, blocked := kpi.ApplyPenalties(base, penalties)
 		grade, err := kpi.DetermineGrade(final, scales)
 		if err != nil {
@@ -150,16 +227,22 @@ func (s *Server) HandleFinalizeKpiCycle(w http.ResponseWriter, r *http.Request) 
 		if blocked {
 			multiplier = 0
 		}
+		res.add(t.id, raw, base, final, points, strings.Join(parts, "; "), grade.Grade, multiplier, blocked)
+	}
+	if len(targets) > 0 {
 		if _, err := tx.Exec(`INSERT INTO kpi_results (assignment_id, raw_weighted_score, calibrated_score, final_score, penalty_points, penalty_detail, grade, bonus_multiplier, bonus_blocked, calibration_notes, finalized_by, finalized_at)
-			VALUES ($1::uuid, $2, $3, $4, $5, NULLIF($6, ''), $7, $8, $9, (SELECT calibration_reason FROM kpi_assignments WHERE id = $1::uuid), $10, NOW())`,
-			t.id, raw, base, final, points, strings.Join(parts, "; "), grade.Grade, multiplier, blocked, c.UserID); err != nil {
-			writeError(w, http.StatusInternalServerError, "Gagal menyimpan hasil KPI")
+			SELECT v.id, v.raw, v.base, v.final, v.points, NULLIF(v.detail, ''), v.grade, v.mult, v.blocked, a.calibration_reason, $10::uuid, NOW()
+			FROM unnest($1::uuid[], $2::float8[], $3::float8[], $4::float8[], $5::float8[], $6::text[], $7::text[], $8::float8[], $9::boolean[]) AS v(id, raw, base, final, points, detail, grade, mult, blocked)
+			JOIN kpi_assignments a ON a.id = v.id`,
+			pq.Array(res.ids), pq.Array(res.raw), pq.Array(res.base), pq.Array(res.final), pq.Array(res.points), pq.Array(res.detail),
+			pq.Array(res.grade), pq.Array(res.mult), pq.Array(res.blocked), c.UserID); err != nil {
+			internalError(w, r, err)
 			return
 		}
-		if _, err := tx.Exec(`UPDATE kpi_assignments SET status = 'finalized', updated_at = NOW() WHERE id = $1::uuid`, t.id); err != nil {
-			writeError(w, http.StatusInternalServerError, "Gagal menutup penugasan")
-			return
-		}
+	}
+	if _, err := tx.Exec(`UPDATE kpi_assignments SET status = 'finalized', updated_at = NOW() WHERE cycle_id = $1::uuid`, id); err != nil {
+		internalError(w, r, err)
+		return
 	}
 	if _, err := tx.Exec(`UPDATE kpi_cycles SET status = 'finalized', updated_at = NOW() WHERE id = $1::uuid`, id); err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal memfinalkan siklus")
@@ -216,7 +299,10 @@ func (s *Server) HandleSetKpiScales(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	var open int
-	_ = tx.QueryRow(`SELECT COUNT(*) FROM kpi_cycles WHERE company_id = $1 AND status = 'calibration' FOR SHARE`, c.CompanyID).Scan(&open)
+	if err := scanOptional(tx.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 FROM kpi_cycles WHERE company_id = $1 AND status = 'calibration' FOR SHARE) locked`, c.CompanyID), &open); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if open > 0 {
 		writeError(w, http.StatusConflict, "Skala tidak dapat diubah selagi ada siklus pada tahap kalibrasi")
 		return

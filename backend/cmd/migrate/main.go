@@ -4,6 +4,7 @@
 //	go run ./cmd/migrate up
 //	go run ./cmd/migrate baseline          (database built by hand: record files as applied without running them)
 //	go run ./cmd/migrate harden-production [-force]
+//	go run ./cmd/migrate encrypt-legacy-pii [-apply]   (dry-run unless -apply; see docs/ops/RUNBOOK.md)
 //
 // DATABASE_URL is required; there is deliberately no default so a command never lands on the wrong database.
 package main
@@ -19,6 +20,7 @@ import (
 	_ "github.com/lib/pq"
 	"sistem-payroll/backend/internal/infrastructure/dbmigrate"
 	"sistem-payroll/backend/internal/infrastructure/hardening"
+	"sistem-payroll/backend/internal/infrastructure/piimigrate"
 )
 
 func main() {
@@ -28,6 +30,7 @@ func main() {
 	cmd := os.Args[1]
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	dir := fs.String("dir", "migrations", "folder berisi berkas migrasi .sql")
+	apply := fs.Bool("apply", false, "encrypt-legacy-pii: tulis perubahan (bawaan: hanya laporan)")
 	force := fs.Bool("force", false, "harden-production: tetap jalan walau tidak ada pengguna aktif lain")
 	_ = fs.Parse(os.Args[2:])
 
@@ -85,6 +88,20 @@ func main() {
 		if len(weak) > 0 {
 			os.Exit(1)
 		}
+	case "encrypt-legacy-pii":
+		results, err := piimigrate.Run(ctx, db, piimigrate.Options{Apply: *apply, Production: os.Getenv("APP_ENV") == "production"})
+		check(err)
+		pending := 0
+		for _, r := range results {
+			fmt.Printf("%-20s %-16s plaintext=%d terenkripsi=%d tak-terbaca-kunci-ini=%d\n", r.Table, r.Column, r.Plaintext, r.Encrypted, r.Undecryptable)
+			pending += r.Plaintext
+		}
+		switch {
+		case *apply:
+			fmt.Printf("%d nilai dienkripsi\n", pending)
+		default:
+			fmt.Printf("DRY-RUN: %d nilai akan dienkripsi; jalankan lagi dengan -apply setelah mencadangkan database\n", pending)
+		}
 	default:
 		usage()
 	}
@@ -111,6 +128,6 @@ func fatal(format string, a ...any) {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "pemakaian: migrate <status|up|baseline|harden-production> [-dir migrations] [-force]")
+	fmt.Fprintln(os.Stderr, "pemakaian: migrate <status|up|baseline|harden-production|encrypt-legacy-pii> [-dir migrations] [-force] [-apply]")
 	os.Exit(2)
 }

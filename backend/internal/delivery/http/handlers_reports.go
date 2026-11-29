@@ -176,7 +176,11 @@ func (s *Server) HandleTaxAnnual(w http.ResponseWriter, r *http.Request) {
 		var ext, name string
 		var month int
 		var gross, tax int64
-		if rows.Scan(&ext, &name, &month, &gross, &tax) != nil || month < 1 || month > 12 {
+		if err := rows.Scan(&ext, &name, &month, &gross, &tax); err != nil {
+			internalError(w, r, err)
+			return
+		}
+		if month < 1 || month > 12 {
 			continue
 		}
 		a, ok := byEmp[ext]

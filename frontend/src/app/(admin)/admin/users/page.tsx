@@ -147,7 +147,7 @@ export default function UsersPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Reset kata sandi {resetTarget?.name}?</DialogTitle>
-            <DialogDescription>Kata sandi sementara dibuat dan hanya ditampilkan satu kali. Pengguna langsung keluar dari semua sesi dan sebaiknya segera menggantinya.</DialogDescription>
+            <DialogDescription>Kata sandi sementara dibuat dan hanya ditampilkan satu kali. Pengguna langsung keluar dari semua sesi dan wajib menggantinya saat masuk berikutnya; sebelum itu seluruh menu lain terkunci.</DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setResetTarget(null)}>Batal</Button>
@@ -160,7 +160,7 @@ export default function UsersPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Kata sandi sementara {temporary?.name}</DialogTitle>
-            <DialogDescription>Salin sekarang dan sampaikan langsung kepada pemiliknya. Kata sandi ini tidak akan ditampilkan lagi.</DialogDescription>
+            <DialogDescription>Salin sekarang dan sampaikan langsung kepada pemiliknya. Kata sandi ini tidak akan ditampilkan lagi. Pengguna akan diminta menggantinya saat masuk.</DialogDescription>
           </DialogHeader>
           <p className="rounded-lg border border-border bg-muted/50 px-4 py-3 font-mono text-lg tracking-wider text-foreground select-all">{temporary?.password}</p>
           <DialogFooter>

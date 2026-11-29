@@ -183,10 +183,14 @@ func (s *Server) HandleSwitchCompany(w http.ResponseWriter, r *http.Request) {
 
 	RecordAuditLog(s.DB, c.UserID, "SWITCH_COMPANY", "Company", in.CompanyID, map[string]interface{}{"target_code": compCode}, r.RemoteAddr)
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"token":        token,
+	setSessionCookie(w, token)
+	resp := map[string]interface{}{
 		"company_id":   in.CompanyID,
 		"company_name": compName,
 		"company_code": compCode,
-	})
+	}
+	if wantsTokenInBody(r) {
+		resp["token"] = token
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

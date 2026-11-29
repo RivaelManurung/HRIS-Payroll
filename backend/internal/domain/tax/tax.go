@@ -37,11 +37,31 @@ type Result struct {
 	NonNPWPSurchargeAmount    int64   `json:"non_npwp_surcharge_amount"`
 }
 
-// Biaya jabatan (PPh 21 deduction for employment costs): 5% of gross, capped per year.
-const (
-	BiayaJabatanRate      = 0.05
-	BiayaJabatanAnnualCap = int64(6000000)
-)
+// OccupationalRule is the biaya jabatan deduction (PPh 21 employment-cost allowance). It comes from the effective-dated
+// occupational_cost_rules table; both the December reconciliation and the bukti potong use Deduction, so they cannot drift.
+type OccupationalRule struct {
+	Rate       float64 `json:"rate"` // fraction of gross, 0.05 = 5%
+	MonthlyCap int64   `json:"monthly_cap"`
+	AnnualCap  int64   `json:"annual_cap"`
+}
+
+// Valid reports whether the rule can be applied; a zero rule would silently drop the deduction.
+func (r OccupationalRule) Valid() bool {
+	return r.Rate > 0 && r.Rate <= 1 && r.MonthlyCap > 0 && r.AnnualCap > 0
+}
+
+// Deduction is rate x gross, rounded half up, capped at the smaller of the annual cap and months x the monthly cap.
+func (r OccupationalRule) Deduction(gross int64, months int) int64 {
+	cap := r.AnnualCap
+	if m := int64(months) * r.MonthlyCap; m < cap {
+		cap = m
+	}
+	v := int64(math.Round(float64(gross) * r.Rate))
+	if v > cap {
+		v = cap
+	}
+	return v
+}
 
 // ResolveTERCategory maps a PTKP status to its TER category under PMK 168/2023 (A: TK/0 TK/1 K/0; B: TK/2 TK/3 K/1 K/2; C: K/3).
 // A status outside the table has no category: callers must stop instead of guessing one.
@@ -125,7 +145,7 @@ func CalculateTER(gross int64, category string, tiers []TERTier, hasNPWP bool, s
 // It is used in December or when an employee leaves the company mid-year.
 // Formula:
 // 1. Gross Annual = Sum of all monthly gross incomes in the year
-// 2. Biaya Jabatan = 5% of Gross Annual, capped at Rp 500,000/month or Rp 6,000,000/year (TODO-VERIFY)
+// 2. Biaya Jabatan = OccupationalRule.Deduction of Gross Annual
 // 3. Deductible Pension = Employee JHT (2%) + Employee JP (1%) paid during the year
 // 4. Net Income Annual = Gross Annual - Biaya Jabatan - Deductible Pension
 // 5. PKP (Taxable Income) = max(0, Net Income Annual - PTKP), rounded down to nearest thousand
@@ -139,6 +159,7 @@ func CalculateDecemberReconciliation(
 	brackets []TaxBracket,
 	hasNPWP bool,
 	surchargeRate float64,
+	occupational OccupationalRule,
 ) Result {
 	if annualGross <= 0 {
 		return Result{
@@ -149,12 +170,8 @@ func CalculateDecemberReconciliation(
 		}
 	}
 
-	// 1. Biaya Jabatan (5% capped at Rp 6,000,000 per year)
-	// TODO-VERIFY: Biaya Jabatan cap of Rp 6,000,000 per year / Rp 500,000 per month
-	biayaJabatan := int64(math.Round(float64(annualGross) * BiayaJabatanRate))
-	if biayaJabatan > BiayaJabatanAnnualCap {
-		biayaJabatan = BiayaJabatanAnnualCap
-	}
+	// The reconciliation covers a whole tax year, so the annual cap applies (12 months of the monthly cap).
+	biayaJabatan := occupational.Deduction(annualGross, 12)
 
 	// 2. Net Income Annual
 	netAnnual := annualGross - biayaJabatan - annualDeductiblePension

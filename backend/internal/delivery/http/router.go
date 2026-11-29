@@ -29,8 +29,8 @@ func (s *Server) SetupRouter() http.Handler {
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   s.CORSOrigins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token"},
-		ExposedHeaders:   []string{"Link", "Content-Disposition"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token", "X-Requested-With", "X-Client"},
+		ExposedHeaders:   []string{"Link", "Content-Disposition", "X-Total-Count"},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
@@ -57,8 +57,9 @@ func (s *Server) SetupRouter() http.Handler {
 
 	// Protected Routes
 	r.Group(func(r chi.Router) {
-		r.Use(AuthMiddleware)
+		r.Use(s.AuthMiddleware)
 		r.Use(s.LoadPrincipal)
+		r.Use(s.requirePasswordChange)
 
 		r.Get("/api/auth/me", s.HandleGetMe)
 		r.Post("/api/auth/logout", s.HandleLogout)

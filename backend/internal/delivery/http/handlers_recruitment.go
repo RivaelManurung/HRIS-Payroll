@@ -147,7 +147,10 @@ func (s *Server) HandleMoveRequisition(w http.ResponseWriter, r *http.Request) {
 	pr := principalFrom(r.Context())
 	if in.Status == "approved" || in.Status == "rejected" {
 		var governed bool
-		_ = s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM recruitment_approvals WHERE kind = 'requisition' AND record_id = $1::uuid)`, chi.URLParam(r, "id")).Scan(&governed)
+		if err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM recruitment_approvals WHERE kind = 'requisition' AND record_id = $1::uuid)`, chi.URLParam(r, "id")), &governed); err != nil {
+			internalError(w, r, err)
+			return
+		}
 		if governed {
 			writeError(w, http.StatusConflict, "Requisition ini mengikuti alur persetujuan. Gunakan keputusan pada tahap persetujuan.")
 			return
@@ -188,7 +191,10 @@ func (s *Server) HandleMoveRequisition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Status == "closed" {
-		_, _ = tx.Exec(`UPDATE job_postings SET status = 'closed' WHERE requisition_id = $1::uuid`, chi.URLParam(r, "id"))
+		if _, err := tx.Exec(`UPDATE job_postings SET status = 'closed' WHERE requisition_id = $1::uuid`, chi.URLParam(r, "id")); err != nil {
+			internalError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal menyimpan status")
@@ -292,8 +298,11 @@ func (s *Server) HandleCreateApplication(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var open bool
-	_ = s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM job_postings WHERE id = $1::uuid AND company_id = $2 AND status = 'open')
-		AND EXISTS (SELECT 1 FROM candidates WHERE id = $3::uuid AND company_id = $2)`, in.PostingID, c.CompanyID, in.CandidateID).Scan(&open)
+	if err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM job_postings WHERE id = $1::uuid AND company_id = $2 AND status = 'open')
+		AND EXISTS (SELECT 1 FROM candidates WHERE id = $3::uuid AND company_id = $2)`, in.PostingID, c.CompanyID, in.CandidateID), &open); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if !open {
 		writeError(w, http.StatusBadRequest, "Lowongan terbuka atau kandidat tidak ditemukan")
 		return
@@ -341,7 +350,12 @@ func (s *Server) HandleCreateInterview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Lamaran tidak ditemukan")
 		return
 	}
-	if !recruitment.AllowsInterviews(s.stageKind(c.CompanyID, stage)) {
+	kind, err := s.stageKind(c.CompanyID, stage)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if !recruitment.AllowsInterviews(kind) {
 		writeError(w, http.StatusConflict, "Interview hanya dapat dijadwalkan untuk kandidat pada tahap screening atau interview")
 		return
 	}
@@ -395,7 +409,12 @@ func (s *Server) HandleCreateOffer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Lamaran tidak ditemukan")
 		return
 	}
-	if !recruitment.AllowsOffers(s.stageKind(c.CompanyID, stage)) {
+	kind, err := s.stageKind(c.CompanyID, stage)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if !recruitment.AllowsOffers(kind) {
 		writeError(w, http.StatusConflict, "Penawaran hanya dapat dibuat untuk kandidat pada tahap offering")
 		return
 	}
@@ -406,7 +425,10 @@ func (s *Server) HandleCreateOffer(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	// Serialise numbering per company; the unique index on (company_id, letter_number) is the backstop.
-	_, _ = tx.Exec(`SELECT pg_advisory_xact_lock(hashtext($1 || 'offer-letter'))`, c.CompanyID)
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext($1 || 'offer-letter'))`, c.CompanyID); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	var id string
 	err = tx.QueryRow(`INSERT INTO offers (company_id, application_id, monthly_salary, start_date, created_by, letter_number)
 		VALUES ($1, $2::uuid, $3, $4, $5, 'OFR/' || to_char(CURRENT_DATE, 'YYYY') || '/' || lpad((SELECT COUNT(*) + 1 FROM offers WHERE company_id = $1 AND to_char(created_at, 'YYYY') = to_char(CURRENT_DATE, 'YYYY'))::text, 4, '0'))
@@ -420,7 +442,10 @@ func (s *Server) HandleCreateOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var deptID string
-	_ = tx.QueryRow(`SELECT COALESCE(q.department_id::text, '') FROM applications a JOIN job_postings p ON p.id = a.posting_id JOIN requisitions q ON q.id = p.requisition_id WHERE a.id = $1::uuid`, in.ApplicationID).Scan(&deptID)
+	if err := scanOptional(tx.QueryRow(`SELECT COALESCE(q.department_id::text, '') FROM applications a JOIN job_postings p ON p.id = a.posting_id JOIN requisitions q ON q.id = p.requisition_id WHERE a.id = $1::uuid`, in.ApplicationID), &deptID); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if _, err := startApproval(tx, c.CompanyID, "offer", id, deptID, in.Salary); err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal memulai alur persetujuan")
 		return
@@ -526,7 +551,10 @@ func (s *Server) HandleSaveManpower(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ok bool
-	_ = s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM departments WHERE id = $1::uuid AND company_id = $2)`, in.DepartmentID, c.CompanyID).Scan(&ok)
+	if err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM departments WHERE id = $1::uuid AND company_id = $2)`, in.DepartmentID, c.CompanyID), &ok); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusBadRequest, "Departemen tidak ditemukan")
 		return

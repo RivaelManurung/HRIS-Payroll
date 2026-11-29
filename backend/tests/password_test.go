@@ -21,6 +21,7 @@ func (e *env) rawCall(token, method, path string, body interface{}) (int, map[st
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Client", "api")
 	w := httptest.NewRecorder()
 	e.router.ServeHTTP(w, req)
 	var out map[string]interface{}
@@ -41,7 +42,7 @@ func TestPasswordLifecycle(t *testing.T) {
 	var origHash string
 	e.db.QueryRow(`SELECT password_hash FROM users WHERE id::text = $1`, otherEmp.userID).Scan(&origHash)
 	t.Cleanup(func() {
-		e.db.Exec(`UPDATE users SET password_hash = $1, password_changed_at = NULL WHERE id::text = $2`, origHash, otherEmp.userID)
+		e.db.Exec(`UPDATE users SET password_hash = $1, password_changed_at = NULL, must_change_password = FALSE WHERE id::text = $2`, origHash, otherEmp.userID)
 		e.db.Exec(`DELETE FROM company_settings WHERE key = 'security.password_min_length'`)
 	})
 	start, _ := auth.HashPassword("Mulai2026Aman")

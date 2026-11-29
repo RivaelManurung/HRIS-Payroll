@@ -66,7 +66,10 @@ func (s *Server) HandleListTemplates(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var total int
-		_ = s.DB.QueryRow(`SELECT COUNT(*) FROM document_template_versions v JOIN document_templates d ON d.id = v.template_id WHERE d.company_id = $1 AND d.kind = $2`, c.CompanyID, kind).Scan(&total)
+		if err := scanOptional(s.DB.QueryRow(`SELECT COUNT(*) FROM document_template_versions v JOIN document_templates d ON d.id = v.template_id WHERE d.company_id = $1 AND d.kind = $2`, c.CompanyID, kind), &total); err != nil {
+			internalError(w, r, err)
+			return
+		}
 		out = append(out, map[string]any{"kind": kind, "label": letter.Kinds[kind].Label, "active_version": t.Version, "versions": total, "has_letterhead": len(t.Letterhead) > 0})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -275,7 +278,10 @@ func (s *Server) HandlePreviewTemplate(w http.ResponseWriter, r *http.Request) {
 	var t activeTemplate
 	version := in.Version
 	if version == 0 {
-		_ = s.DB.QueryRow(`SELECT active_version FROM document_templates WHERE company_id = $1 AND kind = $2`, c.CompanyID, kind).Scan(&version)
+		if err := scanOptional(s.DB.QueryRow(`SELECT active_version FROM document_templates WHERE company_id = $1 AND kind = $2`, c.CompanyID, kind), &version); err != nil {
+			internalError(w, r, err)
+			return
+		}
 	}
 	if version > 0 {
 		err := s.DB.QueryRow(`SELECT v.version, v.body, v.signer_name, v.signer_title, v.valid_days, v.letterhead FROM document_template_versions v JOIN document_templates d ON d.id = v.template_id

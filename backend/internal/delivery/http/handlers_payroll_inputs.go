@@ -134,8 +134,11 @@ func (s *Server) HandleAddPeriodInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var exists bool
-	_ = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1
-		AND employee_external_id = $2 AND period_id IS NULL AND is_active)`, claims.CompanyID, in.EmployeeID).Scan(&exists)
+	if err := scanOptional(tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1
+		AND employee_external_id = $2 AND period_id IS NULL AND is_active)`, claims.CompanyID, in.EmployeeID), &exists); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if !exists {
 		writeError(w, http.StatusBadRequest, "Karyawan aktif tidak ditemukan")
 		return
@@ -247,8 +250,11 @@ func (s *Server) HandleSyncPeriodInputs(w http.ResponseWriter, r *http.Request) 
 		code, amount, note := "REIMBURSEMENT", q.amount, "Reimbursement disetujui"
 		if q.kind == "overtime" {
 			var base int64
-			_ = tx.QueryRow(`SELECT base_salary FROM salary_structures WHERE company_id = $1 AND employee_external_id = $2
-				AND effective_start_date <= $3 ORDER BY effective_start_date DESC LIMIT 1`, claims.CompanyID, q.ext, q.date).Scan(&base)
+			if err := scanOptional(tx.QueryRow(`SELECT base_salary FROM salary_structures WHERE company_id = $1 AND employee_external_id = $2
+				AND effective_start_date <= $3 ORDER BY effective_start_date DESC LIMIT 1`, claims.CompanyID, q.ext, q.date), &base); err != nil {
+				internalError(w, r, err)
+				return
+			}
 			res := overtime.Calculate(base, []overtime.OvertimeEntry{{DayType: overtime.DayTypeFor(q.date, saturdayRest), Hours: q.hours}}, cfg)
 			code, amount, note = "OVERTIME", res.TotalAmount, "Lembur disetujui"
 		}

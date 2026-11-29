@@ -160,7 +160,10 @@ func (s *Server) HandleDeleteRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	_, _ = tx.Exec(`DELETE FROM role_permissions WHERE role_id = $1::uuid`, id)
+	if _, err := tx.Exec(`DELETE FROM role_permissions WHERE role_id = $1::uuid`, id); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if _, err := tx.Exec(`DELETE FROM roles WHERE id = $1::uuid`, id); err != nil {
 		writeError(w, http.StatusConflict, "Peran masih dirujuk data lain dan tidak dapat dihapus")
 		return

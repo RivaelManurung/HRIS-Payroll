@@ -38,10 +38,10 @@ func plainStages(in []stageRow) []recruitment.Stage {
 	return out
 }
 
-func (s *Server) stageKind(companyID, key string) string {
+func (s *Server) stageKind(companyID, key string) (string, error) {
 	var k string
-	_ = s.DB.QueryRow(`SELECT kind FROM pipeline_stages WHERE company_id = $1 AND key = $2`, companyID, key).Scan(&k)
-	return k
+	err := scanOptional(s.DB.QueryRow(`SELECT kind FROM pipeline_stages WHERE company_id = $1 AND key = $2`, companyID, key), &k)
+	return k, err
 }
 
 func (s *Server) allowSkip(companyID string) bool {
@@ -55,10 +55,10 @@ type stageRule struct {
 	MinLength int
 }
 
-func (s *Server) stageRule(companyID, stage string) stageRule {
+func (s *Server) stageRule(companyID, stage string) (stageRule, error) {
 	mode, min := recruitment.DefaultStageRule(stage)
-	_ = s.DB.QueryRow(`SELECT note_mode, min_length FROM pipeline_stage_rules WHERE company_id = $1 AND stage = $2`, companyID, stage).Scan(&mode, &min)
-	return stageRule{stage, mode, min}
+	err := scanOptional(s.DB.QueryRow(`SELECT note_mode, min_length FROM pipeline_stage_rules WHERE company_id = $1 AND stage = $2`, companyID, stage), &mode, &min)
+	return stageRule{stage, mode, min}, err
 }
 
 type stageActor struct {
@@ -106,9 +106,16 @@ func (s *Server) HandleListStageRules(w http.ResponseWriter, r *http.Request) {
 	stages := s.loadStages(c.CompanyID)
 	out := make([]map[string]interface{}, 0, len(stages))
 	for _, st := range stages {
-		rule := s.stageRule(c.CompanyID, st.Key)
+		rule, err := s.stageRule(c.CompanyID, st.Key)
+		if err != nil {
+			internalError(w, r, err)
+			return
+		}
 		var count int
-		_ = s.DB.QueryRow(`SELECT COUNT(*) FROM applications WHERE company_id = $1 AND stage = $2`, c.CompanyID, st.Key).Scan(&count)
+		if err := scanOptional(s.DB.QueryRow(`SELECT COUNT(*) FROM applications WHERE company_id = $1 AND stage = $2`, c.CompanyID, st.Key), &count); err != nil {
+			internalError(w, r, err)
+			return
+		}
 		out = append(out, map[string]interface{}{"stage": st.Key, "name": st.Name, "kind": st.Kind, "position": st.Position, "is_active": st.Active, "candidates": count,
 			"note_mode": rule.Mode, "min_length": rule.MinLength, "actors": s.stageActors(c.CompanyID, st.Key)})
 	}
@@ -133,7 +140,11 @@ func (s *Server) HandlePutStageRule(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	kind := s.stageKind(c.CompanyID, stage)
+	kind, err := s.stageKind(c.CompanyID, stage)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if kind == "" {
 		writeError(w, http.StatusNotFound, "Tahap tidak ditemukan")
 		return
@@ -152,9 +163,15 @@ func (s *Server) HandlePutStageRule(w http.ResponseWriter, r *http.Request) {
 		var ok bool
 		switch a.Type {
 		case "user":
-			_ = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM users WHERE id = $1::uuid AND company_id = $2 AND is_active)`, a.ID, c.CompanyID).Scan(&ok)
+			if err := scanOptional(tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM users WHERE id = $1::uuid AND company_id = $2 AND is_active)`, a.ID, c.CompanyID), &ok); err != nil {
+				internalError(w, r, err)
+				return
+			}
 		case "role":
-			_ = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM roles WHERE id = $1::uuid)`, a.ID).Scan(&ok)
+			if err := scanOptional(tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM roles WHERE id = $1::uuid)`, a.ID), &ok); err != nil {
+				internalError(w, r, err)
+				return
+			}
 		}
 		if !ok {
 			writeError(w, http.StatusBadRequest, "Pengguna atau peran yang dipilih tidak valid")
@@ -166,7 +183,10 @@ func (s *Server) HandlePutStageRule(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Gagal menyimpan aturan tahap")
 		return
 	}
-	_, _ = tx.Exec(`DELETE FROM pipeline_stage_actors WHERE company_id = $1 AND stage = $2`, c.CompanyID, stage)
+	if _, err := tx.Exec(`DELETE FROM pipeline_stage_actors WHERE company_id = $1 AND stage = $2`, c.CompanyID, stage); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	for _, a := range in.Actors {
 		if _, err := tx.Exec(`INSERT INTO pipeline_stage_actors (company_id, stage, actor_type, ref_id) VALUES ($1, $2, $3, $4::uuid) ON CONFLICT DO NOTHING`, c.CompanyID, stage, a.Type, a.ID); err != nil {
 			writeError(w, http.StatusInternalServerError, "Gagal menyimpan penanggung jawab tahap")
@@ -210,7 +230,11 @@ func (s *Server) HandleGetApplication(w http.ResponseWriter, r *http.Request) {
 		if !recruitment.CanMove(plainStages(stages), stage, st.Key, skip) {
 			continue
 		}
-		rule := s.stageRule(c.CompanyID, st.Key)
+		rule, err := s.stageRule(c.CompanyID, st.Key)
+		if err != nil {
+			internalError(w, r, err)
+			return
+		}
 		next = append(next, map[string]interface{}{"stage": st.Key, "name": st.Name, "kind": st.Kind, "note_mode": rule.Mode, "min_length": rule.MinLength, "allowed": s.mayMoveInto(r, st.Key)})
 	}
 	out["events"], out["interviews"], out["offers"], out["next"] = events, interviews, offers, next
@@ -236,7 +260,16 @@ func (s *Server) HandleMoveApplication(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "Anda tidak berhak memindahkan kandidat ke tahap ini")
 		return
 	}
-	rule := s.stageRule(c.CompanyID, in.Stage)
+	rule, err := s.stageRule(c.CompanyID, in.Stage)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	newKind, err := s.stageKind(c.CompanyID, in.Stage)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if err := recruitment.ValidateStageNote(rule.Mode, rule.MinLength, in.Note); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -256,15 +289,18 @@ func (s *Server) HandleMoveApplication(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "Tahap tidak dapat diubah dari "+current+" ke "+in.Stage)
 		return
 	}
-	if s.stageKind(c.CompanyID, in.Stage) == recruitment.KindHired {
+	if newKind == recruitment.KindHired {
 		var accepted bool
-		_ = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM offers WHERE application_id = $1::uuid AND status = 'accepted')`, chi.URLParam(r, "id")).Scan(&accepted)
+		if err := scanOptional(tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM offers WHERE application_id = $1::uuid AND status = 'accepted')`, chi.URLParam(r, "id")), &accepted); err != nil {
+			internalError(w, r, err)
+			return
+		}
 		if !accepted {
 			writeError(w, http.StatusConflict, "Kandidat hanya dapat diterima setelah penawaran disetujui kandidat")
 			return
 		}
 	}
-	if _, err := tx.Exec(`UPDATE applications SET stage = $1, reject_reason = CASE WHEN $4 = 'rejected' THEN NULLIF($2, '') ELSE reject_reason END WHERE id = $3::uuid`, in.Stage, in.Note, chi.URLParam(r, "id"), s.stageKind(c.CompanyID, in.Stage)); err != nil {
+	if _, err := tx.Exec(`UPDATE applications SET stage = $1, reject_reason = CASE WHEN $4 = 'rejected' THEN NULLIF($2, '') ELSE reject_reason END WHERE id = $3::uuid`, in.Stage, in.Note, chi.URLParam(r, "id"), newKind); err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal menyimpan tahap")
 		return
 	}
@@ -273,8 +309,11 @@ func (s *Server) HandleMoveApplication(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Gagal mencatat riwayat tahap")
 		return
 	}
-	if s.stageKind(c.CompanyID, in.Stage) == recruitment.KindRejected {
-		_, _ = tx.Exec(`UPDATE offers SET status = 'cancelled' WHERE application_id = $1::uuid AND status IN ('draft', 'sent')`, chi.URLParam(r, "id"))
+	if newKind == recruitment.KindRejected {
+		if _, err := tx.Exec(`UPDATE offers SET status = 'cancelled' WHERE application_id = $1::uuid AND status IN ('draft', 'sent')`, chi.URLParam(r, "id")); err != nil {
+			internalError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal menyimpan tahap")
@@ -420,7 +459,11 @@ func (s *Server) HandleUpdateStage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Nama tahap wajib diisi (maksimal 60 karakter)")
 		return
 	}
-	kind := s.stageKind(c.CompanyID, key)
+	kind, err := s.stageKind(c.CompanyID, key)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if kind == "" {
 		writeError(w, http.StatusNotFound, "Tahap tidak ditemukan")
 		return
@@ -435,7 +478,10 @@ func (s *Server) HandleUpdateStage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var n int
-		_ = s.DB.QueryRow(`SELECT COUNT(*) FROM applications WHERE company_id = $1 AND stage = $2`, c.CompanyID, key).Scan(&n)
+		if err := scanOptional(s.DB.QueryRow(`SELECT COUNT(*) FROM applications WHERE company_id = $1 AND stage = $2`, c.CompanyID, key), &n); err != nil {
+			internalError(w, r, err)
+			return
+		}
 		if n > 0 {
 			writeError(w, http.StatusConflict, "Masih ada kandidat di tahap ini. Pindahkan mereka lebih dulu.")
 			return

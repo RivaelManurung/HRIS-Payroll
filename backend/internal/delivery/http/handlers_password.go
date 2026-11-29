@@ -39,7 +39,10 @@ func (s *Server) HandleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var failures int
-	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE user_id::text = $1 AND action = 'PASSWORD_CHANGE_FAILED' AND created_at > $2`, c.UserID, time.Now().Add(-passwordAttemptWindow)).Scan(&failures)
+	if err := scanOptional(s.DB.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE user_id::text = $1 AND action = 'PASSWORD_CHANGE_FAILED' AND created_at > $2`, c.UserID, time.Now().Add(-passwordAttemptWindow)), &failures); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if failures >= maxPasswordAttempts {
 		writeError(w, http.StatusTooManyRequests, "Terlalu banyak percobaan. Coba lagi beberapa menit lagi.")
 		return
@@ -62,7 +65,7 @@ func (s *Server) HandleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Gagal menyimpan kata sandi")
 		return
 	}
-	if _, err := s.DB.Exec(`UPDATE users SET password_hash = $1, password_changed_at = date_trunc('second', NOW()), updated_at = NOW() WHERE id::text = $2`, newHash, c.UserID); err != nil {
+	if _, err := s.DB.Exec(`UPDATE users SET password_hash = $1, password_changed_at = date_trunc('second', NOW()), must_change_password = FALSE, updated_at = NOW() WHERE id::text = $2`, newHash, c.UserID); err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal menyimpan kata sandi")
 		return
 	}
@@ -72,7 +75,12 @@ func (s *Server) HandleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Kata sandi diubah, silakan masuk kembali")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"message": "Kata sandi diubah", "token": token})
+	setSessionCookie(w, token)
+	resp := map[string]string{"message": "Kata sandi diubah"}
+	if wantsTokenInBody(r) {
+		resp["token"] = token
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // HandleResetUserPassword sets a random temporary password for another user and shows it once. Sessions of that user end immediately.
@@ -104,7 +112,7 @@ func (s *Server) HandleResetUserPassword(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "Gagal membuat kata sandi")
 		return
 	}
-	if _, err := s.DB.Exec(`UPDATE users SET password_hash = $1, password_changed_at = date_trunc('second', NOW()), updated_at = NOW() WHERE id::text = $2`, hash, targetID); err != nil {
+	if _, err := s.DB.Exec(`UPDATE users SET password_hash = $1, password_changed_at = date_trunc('second', NOW()), must_change_password = TRUE, updated_at = NOW() WHERE id::text = $2`, hash, targetID); err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengatur ulang kata sandi")
 		return
 	}
@@ -120,5 +128,6 @@ func (s *Server) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	RecordAuditLog(s.DB, c.UserID, "LOGOUT", "User", c.UserID, nil, r.RemoteAddr)
+	clearSessionCookie(w)
 	writeJSON(w, http.StatusOK, map[string]string{"message": "Anda sudah keluar"})
 }

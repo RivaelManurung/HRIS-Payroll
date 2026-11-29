@@ -110,6 +110,9 @@ func Calculate(input EmployeeInput, rules RulesBundle) (CalculationResult, error
 		if !ok || ptkpAmount <= 0 {
 			return CalculationResult{}, &tax.UnknownPTKPError{Employee: input.Name, Status: input.PTKPStatus}
 		}
+		if !rules.Occupational.Valid() {
+			return CalculationResult{}, errors.New("aturan biaya jabatan belum tersedia atau tidak valid")
+		}
 
 		taxResult = tax.CalculateDecemberReconciliation(
 			annualGross,
@@ -119,6 +122,7 @@ func Calculate(input EmployeeInput, rules RulesBundle) (CalculationResult, error
 			rules.TaxBrackets,
 			input.HasNPWP,
 			rules.NonNpwpSurchargeRate,
+			rules.Occupational,
 		)
 
 		if taxResult.TaxAmount < 0 {

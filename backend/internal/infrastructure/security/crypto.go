@@ -101,3 +101,16 @@ func Decrypt(ciphertextHex string) (string, error) {
 
 	return string(plaintext), nil
 }
+
+// minCiphertextHex is nonce (12) + GCM tag (16) bytes in hex; any value Encrypt produced is at least this long.
+const minCiphertextHex = (12 + 16) * 2
+
+// LooksEncrypted reports whether a stored value has the shape Encrypt produces (even-length hex, at least nonce+tag).
+// It is a format check, so it also recognises values sealed with a different key; use Decrypt to prove the key matches.
+func LooksEncrypted(stored string) bool {
+	if len(stored) < minCiphertextHex || len(stored)%2 != 0 {
+		return false
+	}
+	_, err := hex.DecodeString(stored)
+	return err == nil
+}

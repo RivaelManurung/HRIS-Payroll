@@ -209,7 +209,10 @@ func (s *Server) HandleGetProfile(w http.ResponseWriter, r *http.Request) {
 	claims, _ := r.Context().Value(UserContextKey).(*auth.Claims)
 	ext := chi.URLParam(r, "ext")
 	var exists bool
-	_ = s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL)`, claims.CompanyID, ext).Scan(&exists)
+	if err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL)`, claims.CompanyID, ext), &exists); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if !exists {
 		writeError(w, http.StatusNotFound, "Karyawan tidak ditemukan")
 		return
@@ -257,7 +260,10 @@ func (s *Server) HandleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var exists bool
-	_ = s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL)`, claims.CompanyID, ext).Scan(&exists)
+	if err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL)`, claims.CompanyID, ext), &exists); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if !exists {
 		writeError(w, http.StatusNotFound, "Karyawan tidak ditemukan")
 		return

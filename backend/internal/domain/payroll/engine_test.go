@@ -10,7 +10,8 @@ import (
 
 func getTestRules() payroll.RulesBundle {
 	return payroll.RulesBundle{
-		BPJSRule: testBPJSRule(),
+		Occupational: tax.OccupationalRule{Rate: 0.05, MonthlyCap: 500000, AnnualCap: 6000000},
+		BPJSRule:     testBPJSRule(),
 		TERTiers: map[string][]tax.TERTier{
 			"A": {
 				{MinGross: 0, MaxGross: 5400000, Rate: 0.0000},

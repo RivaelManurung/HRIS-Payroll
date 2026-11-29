@@ -57,6 +57,11 @@ func newEnv(t *testing.T) *env {
 		              ('30000000-0000-0000-0000-000000000008','EMP-AUD-01','auditor@payroll.com','Auditor')) AS v(id, ext, email, role)
 		 JOIN roles r ON r.name = v.role
 		 ON CONFLICT DO NOTHING`,
+		// A portal request needs an active employee behind the token (DB-21), so the fixture users who submit get one too.
+		`INSERT INTO employee_snapshots (id, company_id, period_id, employee_external_id, name, join_date, employment_status, ptkp_status, is_active)
+		 SELECT uuid_generate_v4(), '` + companyID + `', NULL, v.ext, v.name, '2021-05-11', 'permanent', 'TK/0', TRUE
+		 FROM (VALUES ('EMP-002', 'Joko Karyawan'), ('EMP-HR-01', 'Hana HR'), ('EMP-FIN-01', 'Fina Finance')) AS v(ext, name)
+		 WHERE NOT EXISTS (SELECT 1 FROM employee_snapshots x WHERE x.company_id = '` + companyID + `' AND x.employee_external_id = v.ext AND x.period_id IS NULL)`,
 		// A calculation refuses active employees without a salary, so every fixture employee gets one.
 		`INSERT INTO salary_structures (id, company_id, employee_external_id, base_salary, effective_start_date)
 		 SELECT uuid_generate_v4(), s.company_id, s.employee_external_id, 8000000, '2000-01-01'

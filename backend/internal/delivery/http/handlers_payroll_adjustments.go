@@ -56,7 +56,10 @@ func (s *Server) HandleCreateAdjustment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var active bool
-	_ = s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL AND is_active)`, c.CompanyID, in.EmployeeID).Scan(&active)
+	if err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL AND is_active)`, c.CompanyID, in.EmployeeID), &active); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if !active {
 		writeError(w, http.StatusBadRequest, "Karyawan aktif tidak ditemukan")
 		return

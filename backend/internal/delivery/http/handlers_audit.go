@@ -40,7 +40,10 @@ func (s *Server) HandleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var total int
-	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM audit_logs a JOIN users u ON u.id = a.user_id`+where, args...).Scan(&total)
+	if err := scanOptional(s.DB.QueryRow(`SELECT COUNT(*) FROM audit_logs a JOIN users u ON u.id = a.user_id`+where, args...), &total); err != nil {
+		internalError(w, r, err)
+		return
+	}
 
 	args = append(args, auditPageSize, (page-1)*auditPageSize)
 	rows, err := s.DB.Query(`

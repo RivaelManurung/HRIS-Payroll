@@ -216,8 +216,11 @@ func (s *Server) HandleAssignCompensation(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var ok bool
-	_ = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM pay_components WHERE id = $1::uuid AND company_id = $2
-		AND is_active AND type IN ('fixed_allowance', 'variable_allowance'))`, in.ComponentID, claims.CompanyID).Scan(&ok)
+	if err := scanOptional(tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM pay_components WHERE id = $1::uuid AND company_id = $2
+		AND is_active AND type IN ('fixed_allowance', 'variable_allowance'))`, in.ComponentID, claims.CompanyID), &ok); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusBadRequest, "Komponen tunjangan tidak ditemukan")
 		return

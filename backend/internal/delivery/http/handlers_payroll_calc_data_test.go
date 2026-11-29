@@ -191,7 +191,7 @@ func (s *Server) legacyUnpaidLeaveDaysInPeriod(companyID, ext string, from, to t
 			end = to
 		}
 		for d := start; !d.After(end); d = d.AddDate(0, 0, 1) {
-			if !s.isWorkday(companyID, d) {
+			if wd, err := s.isWorkday(companyID, d); err != nil || !wd {
 				continue
 			}
 			if sp.half && sp.from.Equal(sp.to) {
@@ -250,7 +250,7 @@ func (s *Server) legacyWorkdaysBetween(companyID string, from, to time.Time) []t
 	}
 	var out []time.Time
 	for d := from; !d.After(to); d = d.AddDate(0, 0, 1) {
-		if s.isWorkday(companyID, d) {
+		if wd, err := s.isWorkday(companyID, d); err == nil && wd {
 			out = append(out, d)
 		}
 	}

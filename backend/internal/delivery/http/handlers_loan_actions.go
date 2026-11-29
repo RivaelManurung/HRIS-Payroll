@@ -115,7 +115,10 @@ func (s *Server) createLoanRequest(w http.ResponseWriter, r *http.Request, in lo
 		return
 	}
 	var open int
-	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM loans WHERE company_id = $1 AND employee_external_id = $2 AND status = 'requested'`, claims.CompanyID, in.EmployeeID).Scan(&open)
+	if err := scanOptional(s.DB.QueryRow(`SELECT COUNT(*) FROM loans WHERE company_id = $1 AND employee_external_id = $2 AND status = 'requested'`, claims.CompanyID, in.EmployeeID), &open); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if open > 0 {
 		writeError(w, http.StatusConflict, "Masih ada pengajuan pinjaman yang menunggu keputusan")
 		return

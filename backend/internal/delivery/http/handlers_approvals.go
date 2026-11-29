@@ -255,6 +255,17 @@ func (s *Server) HandlePortalCreateRequest(w http.ResponseWriter, r *http.Reques
 		key = req.IdempotencyKey
 	}
 
+	var active bool
+	if err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL AND is_active)`,
+		claims.CompanyID, claims.EmployeeExternalID), &active); err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if !active {
+		writeError(w, http.StatusBadRequest, "Karyawan aktif tidak ditemukan")
+		return
+	}
+
 	var id string
 	err := s.DB.QueryRow(`
 		INSERT INTO employee_requests (id, company_id, employee_external_id, type, amount, hours, request_date, reason, status, idempotency_key)
@@ -370,9 +381,12 @@ func (s *Server) HandleDecideRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var isTeam bool
-	_ = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM supervisor_mappings
+	if err := scanOptional(tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM supervisor_mappings
 		WHERE company_id = $1 AND employee_external_id = $2 AND supervisor_external_id = $3)`,
-		claims.CompanyID, lr.extID, claims.EmployeeExternalID).Scan(&isTeam)
+		claims.CompanyID, lr.extID, claims.EmployeeExternalID), &isTeam); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	rel := approval.Relation{IsTeamMember: isTeam, IsSelf: lr.extID == claims.EmployeeExternalID}
 	if !approval.CanDecide(principalFrom(r.Context()).Has, kind, rel) {
 		writeError(w, http.StatusForbidden, "Anda tidak berwenang memutuskan pengajuan ini")
@@ -406,11 +420,14 @@ func (s *Server) HandleDecideRequest(w http.ResponseWriter, r *http.Request) {
 	if newStatus == "rejected" {
 		title = "Pengajuan ditolak"
 	}
-	_, _ = tx.Exec(`
+	if _, err := tx.Exec(`
 		INSERT INTO notifications (id, user_id, title, message, channel, metadata_json)
 		SELECT uuid_generate_v4(), u.id, $1, $2, 'in_app', $3::jsonb
 		FROM users u WHERE u.employee_external_id = $4 AND u.company_id = $5`,
-		title, note, fmt.Sprintf(`{"kind":%q,"request_id":%q}`, kind, id), lr.extID, claims.CompanyID)
+		title, note, fmt.Sprintf(`{"kind":%q,"request_id":%q}`, kind, id), lr.extID, claims.CompanyID); err != nil {
+		internalError(w, r, err)
+		return
+	}
 
 	if err := tx.Commit(); err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal menyimpan keputusan")

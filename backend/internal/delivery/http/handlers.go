@@ -67,9 +67,11 @@ type LoginRequest struct {
 }
 
 type LoginResponse struct {
-	Token       string      `json:"token"`
-	User        auth.Claims `json:"user"`
-	Permissions []string    `json:"permissions"`
+	// Token is returned only to clients that ask for it (X-Client: api); browsers rely on the httpOnly cookie.
+	Token              string      `json:"token,omitempty"`
+	User               auth.Claims `json:"user"`
+	Permissions        []string    `json:"permissions"`
+	MustChangePassword bool        `json:"must_change_password"`
 }
 
 func (s *Server) HandleLogin(w http.ResponseWriter, r *http.Request) {
@@ -150,9 +152,10 @@ func (s *Server) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, LoginResponse{
-		Token:       token,
-		Permissions: principal.List(),
+	setSessionCookie(w, token)
+	resp := LoginResponse{
+		MustChangePassword: principal.MustChangePassword,
+		Permissions:        principal.List(),
 		User: auth.Claims{
 			UserID:             user.ID,
 			CompanyID:          user.CompanyID,
@@ -161,7 +164,11 @@ func (s *Server) HandleLogin(w http.ResponseWriter, r *http.Request) {
 			Role:               user.RoleName,
 			Name:               user.Name,
 		},
-	})
+	}
+	if wantsTokenInBody(r) {
+		resp.Token = token
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) HandleGetMe(w http.ResponseWriter, r *http.Request) {
@@ -174,6 +181,7 @@ func (s *Server) HandleGetMe(w http.ResponseWriter, r *http.Request) {
 		"name":                 claims.Name,
 		"role":                 claims.Role,
 		"permissions":          principalFrom(r.Context()).List(),
+		"must_change_password": principalFrom(r.Context()).MustChangePassword,
 	})
 }
 
@@ -208,7 +216,7 @@ func (s *Server) HandleSyncUpload(w http.ResponseWriter, r *http.Request) {
 
 	// Load existing employees for diff
 	existingRows, err := s.DB.Query(`
-		SELECT employee_external_id, name, job_title, department, manager_external_id, join_date, employment_status, work_email, ptkp_status
+		SELECT employee_external_id, name, COALESCE(job_title, ''), COALESCE(department, ''), manager_external_id, join_date, employment_status, COALESCE(work_email, ''), ptkp_status
 		FROM employee_snapshots
 		WHERE period_id IS NULL
 	`)
@@ -219,7 +227,10 @@ func (s *Server) HandleSyncUpload(w http.ResponseWriter, r *http.Request) {
 			var rec syncadapter.EmployeeRecord
 			var joinDate time.Time
 			var mgr sql.NullString
-			_ = existingRows.Scan(&rec.EmployeeExternalID, &rec.Name, &rec.JobTitle, &rec.Department, &mgr, &joinDate, &rec.EmploymentStatus, &rec.WorkEmail, &rec.PTKPStatus)
+			if err := existingRows.Scan(&rec.EmployeeExternalID, &rec.Name, &rec.JobTitle, &rec.Department, &mgr, &joinDate, &rec.EmploymentStatus, &rec.WorkEmail, &rec.PTKPStatus); err != nil {
+				internalError(w, r, err)
+				return
+			}
 			rec.JoinDate = joinDate.Format("2006-01-02")
 			if mgr.Valid {
 				rec.ManagerExternalID = mgr.String
@@ -283,10 +294,13 @@ func (s *Server) HandleSyncConfirm(w http.ResponseWriter, r *http.Request) {
 
 		// Update base salary structure if provided
 		if rec.BaseSalary > 0 {
-			_, _ = tx.Exec(`
+			if _, err := tx.Exec(`
 				INSERT INTO salary_structures (id, company_id, employee_external_id, base_salary, effective_start_date)
 				VALUES (uuid_generate_v4(), $1, $2, $3, CURRENT_DATE)
-			`, companyID, rec.EmployeeExternalID, rec.BaseSalary)
+			`, companyID, rec.EmployeeExternalID, rec.BaseSalary); err != nil {
+				internalError(w, r, err)
+				return
+			}
 		}
 	}
 
@@ -317,12 +331,17 @@ func (s *Server) HandleSyncConfirm(w http.ResponseWriter, r *http.Request) {
 func (s *Server) HandleListEmployees(w http.ResponseWriter, r *http.Request) {
 	claims, _ := r.Context().Value(UserContextKey).(*auth.Claims)
 
-	rows, err := s.DB.Query(`
-		SELECT id, employee_external_id, name, job_title, department, manager_external_id, join_date, employment_status, work_email, ptkp_status, is_active
+	listQuery := `
+		SELECT id, employee_external_id, name, COALESCE(job_title, ''), COALESCE(department, ''), manager_external_id, join_date, employment_status, COALESCE(work_email, ''), ptkp_status, COALESCE(is_active, TRUE)
 		FROM employee_snapshots
-		WHERE company_id = $1 AND period_id IS NULL
-		ORDER BY name ASC
-	`, claims.CompanyID)
+		WHERE company_id = $1 AND period_id IS NULL`
+	listArgs := []interface{}{claims.CompanyID}
+	page := pageOf(r, maxPageLimit)
+	if !s.setTotal(w, r, page, listQuery, listArgs) {
+		return
+	}
+	paged, pagedArgs := page.withPage(listQuery, `name ASC, id`, listArgs)
+	rows, err := s.DB.Query(paged, pagedArgs...)
 	if err != nil {
 		internalError(w, r, err)
 		return
@@ -336,7 +355,10 @@ func (s *Server) HandleListEmployees(w http.ResponseWriter, r *http.Request) {
 		var joinDate time.Time
 		var isActive bool
 
-		_ = rows.Scan(&id, &extID, &name, &title, &dept, &mgr, &joinDate, &empStatus, &email, &ptkp, &isActive)
+		if err := rows.Scan(&id, &extID, &name, &title, &dept, &mgr, &joinDate, &empStatus, &email, &ptkp, &isActive); err != nil {
+			internalError(w, r, err)
+			return
+		}
 		list = append(list, map[string]any{
 			"id":                   id,
 			"employee_external_id": extID,
@@ -386,7 +408,10 @@ func (s *Server) HandleListPeriods(w http.ResponseWriter, r *http.Request) {
 		var start, end, created time.Time
 		var lockedAt sql.NullTime
 
-		_ = rows.Scan(&id, &name, &year, &month, &start, &end, &status, &lockedAt, &created, &returnNote, &totalGross, &totalNet)
+		if err := rows.Scan(&id, &name, &year, &month, &start, &end, &status, &lockedAt, &created, &returnNote, &totalGross, &totalNet); err != nil {
+			internalError(w, r, err)
+			return
+		}
 		list = append(list, map[string]any{
 			"id":          id,
 			"name":        name,
@@ -799,7 +824,7 @@ func (s *Server) HandleGetPeriodItems(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := s.DB.Query(`
-		SELECT pi.id, es.employee_external_id, es.name, es.job_title, es.department,
+		SELECT pi.id, es.employee_external_id, es.name, COALESCE(es.job_title, ''), COALESCE(es.department, ''),
 		       pi.base_salary, pi.gross_income, pi.bpjs_employee, pi.pph21_amount,
 		       pi.loan_deduction, pi.net_income, pi.result_snapshot
 		FROM payroll_items pi
@@ -822,7 +847,10 @@ func (s *Server) HandleGetPeriodItems(w http.ResponseWriter, r *http.Request) {
 		var base, gross, bpjsEmp, taxAmt, loanDed, net int64
 		var snapBytes []byte
 
-		_ = rows.Scan(&id, &extID, &name, &title, &dept, &base, &gross, &bpjsEmp, &taxAmt, &loanDed, &net, &snapBytes)
+		if err := rows.Scan(&id, &extID, &name, &title, &dept, &base, &gross, &bpjsEmp, &taxAmt, &loanDed, &net, &snapBytes); err != nil {
+			internalError(w, r, err)
+			return
+		}
 
 		var calc payroll.CalculationResult
 		_ = json.Unmarshal(snapBytes, &calc)
@@ -859,7 +887,7 @@ func (s *Server) HandleExportBankCSV(w http.ResponseWriter, r *http.Request) {
 	bankType := r.URL.Query().Get("bank") // BCA, MANDIRI, or GENERIC
 
 	rows, err := s.DB.Query(`
-		SELECT es.employee_external_id, es.name, es.bank_name, es.bank_account_no, es.bank_account_holder, pi.net_income
+		SELECT es.employee_external_id, es.name, COALESCE(es.bank_name, ''), es.bank_account_no, COALESCE(es.bank_account_holder, ''), pi.net_income
 		FROM payroll_items pi
 		JOIN employee_snapshots es ON pi.employee_snapshot_id = es.id
 		JOIN payroll_runs pr ON pi.run_id = pr.id
@@ -876,7 +904,10 @@ func (s *Server) HandleExportBankCSV(w http.ResponseWriter, r *http.Request) {
 		var extID, name, bankName, holder string
 		var encAccount sql.NullString
 		var net int64
-		_ = rows.Scan(&extID, &name, &bankName, &encAccount, &holder, &net)
+		if err := rows.Scan(&extID, &name, &bankName, &encAccount, &holder, &net); err != nil {
+			internalError(w, r, err)
+			return
+		}
 
 		accNo := ""
 		if encAccount.Valid {
@@ -1002,7 +1033,7 @@ func (s *Server) HandlePortalMyPayslips(w http.ResponseWriter, r *http.Request) 
 	claims, _ := r.Context().Value(UserContextKey).(*auth.Claims)
 
 	rows, err := s.DB.Query(`
-		SELECT p.id, pp.name, pp.year, pp.month, pi.net_income, pi.gross_income, p.view_status, p.published_at
+		SELECT p.id, pp.name, pp.year, pp.month, pi.net_income, pi.gross_income, COALESCE(p.view_status, ''), p.published_at
 		FROM payslips p
 		JOIN payroll_items pi ON p.payroll_item_id = pi.id
 		JOIN payroll_runs pr ON pi.run_id = pr.id
@@ -1026,7 +1057,10 @@ func (s *Server) HandlePortalMyPayslips(w http.ResponseWriter, r *http.Request) 
 		var net, gross int64
 		var pubTime sql.NullTime
 
-		_ = rows.Scan(&id, &name, &year, &month, &net, &gross, &status, &pubTime)
+		if err := rows.Scan(&id, &name, &year, &month, &net, &gross, &status, &pubTime); err != nil {
+			internalError(w, r, err)
+			return
+		}
 		list = append(list, map[string]any{
 			"id":           id,
 			"period_name":  name,
@@ -1152,7 +1186,7 @@ func (s *Server) HandlePortalLeaveBalance(w http.ResponseWriter, r *http.Request
 	claims, _ := r.Context().Value(UserContextKey).(*auth.Claims)
 
 	rows, err := s.DB.Query(`
-		SELECT lt.id, lt.code, lt.name, COALESCE(SUM(lbl.amount), 0), lt.requires_attachment, lt.half_day_allowed
+		SELECT lt.id, lt.code, lt.name, COALESCE(SUM(lbl.amount), 0), COALESCE(lt.requires_attachment, FALSE), COALESCE(lt.half_day_allowed, FALSE)
 		FROM leave_types lt
 		LEFT JOIN leave_balance_ledgers lbl ON lt.id = lbl.leave_type_id AND lbl.employee_external_id = $1
 		WHERE lt.company_id = $2 AND lt.is_active
@@ -1170,7 +1204,10 @@ func (s *Server) HandlePortalLeaveBalance(w http.ResponseWriter, r *http.Request
 		var typeID, code, name string
 		var balance float64
 		var needsFile, halfDay bool
-		_ = rows.Scan(&typeID, &code, &name, &balance, &needsFile, &halfDay)
+		if err := rows.Scan(&typeID, &code, &name, &balance, &needsFile, &halfDay); err != nil {
+			internalError(w, r, err)
+			return
+		}
 		balances = append(balances, map[string]any{
 			"leave_type_id":       typeID,
 			"code":                code,
@@ -1208,15 +1245,25 @@ func (s *Server) HandlePortalSubmitLeave(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Fetch holidays for working day counting
-	holidayRows, _ := s.DB.Query(`SELECT date FROM holidays WHERE (company_id = $1 OR company_id IS NULL)`, claims.CompanyID)
+	holidayRows, err := s.DB.Query(`SELECT date FROM holidays WHERE (company_id = $1 OR company_id IS NULL)`, claims.CompanyID)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
 	holidays := make(map[string]bool)
-	if holidayRows != nil {
-		for holidayRows.Next() {
-			var d time.Time
-			_ = holidayRows.Scan(&d)
-			holidays[d.Format("2006-01-02")] = true
+	for holidayRows.Next() {
+		var d time.Time
+		if err := holidayRows.Scan(&d); err != nil {
+			holidayRows.Close()
+			internalError(w, r, err)
+			return
 		}
-		holidayRows.Close()
+		holidays[d.Format("2006-01-02")] = true
+	}
+	holidayRows.Close()
+	if err := holidayRows.Err(); err != nil {
+		internalError(w, r, err)
+		return
 	}
 
 	totalDays, err := leave.CountWorkingDays(start, end, req.IsHalfDay, holidays)
@@ -1226,20 +1273,29 @@ func (s *Server) HandlePortalSubmitLeave(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Check overlap
-	existingRows, _ := s.DB.Query(`
+	existingRows, err := s.DB.Query(`
 		SELECT id, start_date, end_date, status
 		FROM leave_requests
 		WHERE employee_external_id = $1 AND status IN ('pending', 'approved')
 	`, claims.EmployeeExternalID)
-
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
 	var existing []leave.Interval
-	if existingRows != nil {
-		for existingRows.Next() {
-			var item leave.Interval
-			_ = existingRows.Scan(&item.ID, &item.StartDate, &item.EndDate, &item.Status)
-			existing = append(existing, item)
+	for existingRows.Next() {
+		var item leave.Interval
+		if err := existingRows.Scan(&item.ID, &item.StartDate, &item.EndDate, &item.Status); err != nil {
+			existingRows.Close()
+			internalError(w, r, err)
+			return
 		}
-		existingRows.Close()
+		existing = append(existing, item)
+	}
+	existingRows.Close()
+	if err := existingRows.Err(); err != nil {
+		internalError(w, r, err)
+		return
 	}
 
 	if hasOverlap, msg := leave.CheckOverlap(existing, start, end); hasOverlap {
@@ -1262,8 +1318,11 @@ func (s *Server) HandlePortalSubmitLeave(w http.ResponseWriter, r *http.Request)
 	}
 	if req.AttachmentID != "" {
 		var mine bool
-		_ = s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM leave_attachments a WHERE a.id = $1::uuid AND a.company_id = $2 AND a.employee_external_id = $3
-			AND NOT EXISTS (SELECT 1 FROM leave_requests lr WHERE lr.attachment_id = a.id))`, req.AttachmentID, claims.CompanyID, claims.EmployeeExternalID).Scan(&mine)
+		if err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM leave_attachments a WHERE a.id = $1::uuid AND a.company_id = $2 AND a.employee_external_id = $3
+			AND NOT EXISTS (SELECT 1 FROM leave_requests lr WHERE lr.attachment_id = a.id))`, req.AttachmentID, claims.CompanyID, claims.EmployeeExternalID), &mine); err != nil {
+			internalError(w, r, err)
+			return
+		}
 		if !mine {
 			writeError(w, http.StatusBadRequest, "Lampiran tidak ditemukan atau sudah dipakai pengajuan lain")
 			return
@@ -1275,7 +1334,10 @@ func (s *Server) HandlePortalSubmitLeave(w http.ResponseWriter, r *http.Request)
 	}
 	if typeGender != "all" {
 		var gender sql.NullString
-		_ = s.DB.QueryRow(`SELECT gender FROM employee_profiles WHERE company_id = $1 AND employee_external_id = $2`, claims.CompanyID, claims.EmployeeExternalID).Scan(&gender)
+		if err := scanOptional(s.DB.QueryRow(`SELECT gender FROM employee_profiles WHERE company_id = $1 AND employee_external_id = $2`, claims.CompanyID, claims.EmployeeExternalID), &gender); err != nil {
+			internalError(w, r, err)
+			return
+		}
 		if !gender.Valid {
 			writeError(w, http.StatusBadRequest, "Jenis cuti ini bergantung pada jenis kelamin. Minta HR melengkapi profil Anda.")
 			return
@@ -1292,10 +1354,13 @@ func (s *Server) HandlePortalSubmitLeave(w http.ResponseWriter, r *http.Request)
 
 	if isPaid {
 		var currentBalance float64
-		_ = s.DB.QueryRow(`
+		if err := scanOptional(s.DB.QueryRow(`
 			SELECT COALESCE(SUM(amount), 0) FROM leave_balance_ledgers
 			WHERE employee_external_id = $1 AND leave_type_id = $2
-		`, claims.EmployeeExternalID, req.LeaveTypeID).Scan(&currentBalance)
+		`, claims.EmployeeExternalID, req.LeaveTypeID), &currentBalance); err != nil {
+			internalError(w, r, err)
+			return
+		}
 
 		if err := leave.ValidateBalance(currentBalance, totalDays, isPaid); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -1331,12 +1396,17 @@ func (s *Server) HandlePortalSubmitLeave(w http.ResponseWriter, r *http.Request)
 func (s *Server) HandleListKpiCycles(w http.ResponseWriter, r *http.Request) {
 	claims, _ := r.Context().Value(UserContextKey).(*auth.Claims)
 
-	rows, err := s.DB.Query(`
+	listQuery := `
 		SELECT id, name, period_type, year, status, created_at
 		FROM kpi_cycles
-		WHERE company_id = $1
-		ORDER BY year DESC, created_at DESC
-	`, claims.CompanyID)
+		WHERE company_id = $1`
+	listArgs := []interface{}{claims.CompanyID}
+	page := pageOf(r, maxPageLimit)
+	if !s.setTotal(w, r, page, listQuery, listArgs) {
+		return
+	}
+	paged, pagedArgs := page.withPage(listQuery, `year DESC, created_at DESC, id`, listArgs)
+	rows, err := s.DB.Query(paged, pagedArgs...)
 	if err != nil {
 		internalError(w, r, err)
 		return
@@ -1348,7 +1418,10 @@ func (s *Server) HandleListKpiCycles(w http.ResponseWriter, r *http.Request) {
 		var id, name, pType, status string
 		var year int
 		var created time.Time
-		_ = rows.Scan(&id, &name, &pType, &year, &status, &created)
+		if err := rows.Scan(&id, &name, &pType, &year, &status, &created); err != nil {
+			internalError(w, r, err)
+			return
+		}
 		list = append(list, map[string]any{
 			"id":          id,
 			"name":        name,

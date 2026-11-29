@@ -8,16 +8,15 @@ export interface UserSession {
   role: string;
   name: string;
   permissions: string[];
+  /** Set after login with a temporary password; the server blocks everything else until it is changed. */
+  must_change_password?: boolean;
 }
 
-export function getAuthToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("payroll_token");
-}
+export const PASSWORD_PAGE = "/portal/akun/password";
 
-export function setAuthSession(token: string, user: UserSession) {
+// The JWT lives in an httpOnly cookie the server sets; only the non-secret profile used to render the UI is stored here.
+export function setAuthSession(user: UserSession) {
   if (typeof window === "undefined") return;
-  localStorage.setItem("payroll_token", token);
   localStorage.setItem("payroll_user", JSON.stringify(user));
 }
 
@@ -34,35 +33,34 @@ export function getAuthUser(): UserSession | null {
 
 export function clearAuthSession() {
   if (typeof window === "undefined") return;
-  localStorage.removeItem("payroll_token");
   localStorage.removeItem("payroll_user");
 }
 
-/** Revokes the token on the server, then clears local state; local state is cleared even if the call fails. */
+/** Revokes the session on the server (which also clears the cookie), then clears local state even if the call fails. */
 export async function logoutSession(): Promise<void> {
-  const token = getAuthToken();
   try {
-    if (token) {
-      await fetch(`${API_BASE_URL}/api/auth/logout`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        keepalive: true,
-      });
-    }
+    await fetch(`${API_BASE_URL}/api/auth/logout`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "X-Requested-With": "XMLHttpRequest" },
+      keepalive: true,
+    });
   } catch {
-    // the token still expires on its own
+    // the session still expires on its own
   } finally {
     clearAuthSession();
   }
 }
 
-export async function apiFetch<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const token = getAuthToken();
-  const headers = new Headers(options.headers || {});
-  
-  if (token && !headers.has("Authorization")) {
-    headers.set("Authorization", `Bearer ${token}`);
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string) {
+    super(message);
   }
+}
+
+export async function apiFetch<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers || {});
+  headers.set("X-Requested-With", "XMLHttpRequest");
 
   if (!(options.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
@@ -70,18 +68,24 @@ export async function apiFetch<T>(endpoint: string, options: RequestInit = {}): 
 
   const res = await fetch(`${API_BASE_URL}${endpoint}`, {
     ...options,
+    credentials: "include",
     headers,
   });
 
   if (!res.ok) {
     let errorMsg = `HTTP ${res.status}: ${res.statusText}`;
+    let code: string | undefined;
     try {
       const errJson = await res.json();
       if (errJson.error) errorMsg = errJson.error;
+      code = errJson.code;
     } catch {
       // ignore
     }
-    throw new Error(errorMsg);
+    if (code === "PASSWORD_CHANGE_REQUIRED" && typeof window !== "undefined" && window.location.pathname !== PASSWORD_PAGE) {
+      window.location.assign(PASSWORD_PAGE);
+    }
+    throw new ApiError(errorMsg, res.status, code);
   }
 
   // Handle blob or json

@@ -32,6 +32,20 @@ interface Employee {
   is_active: boolean;
 }
 
+const EMPLOYEE_PAGE_SIZE = 200;
+const EMPLOYEE_MAX_PAGES = 25;
+
+/** The dashboard charts need every employee; the API caps a page at 200, so read page by page. */
+async function fetchAllEmployees(): Promise<Employee[]> {
+  const all: Employee[] = [];
+  for (let page = 1; page <= EMPLOYEE_MAX_PAGES; page++) {
+    const rows = (await apiFetch<Employee[]>(`/api/admin/employees?limit=${EMPLOYEE_PAGE_SIZE}&page=${page}`)) || [];
+    all.push(...rows);
+    if (rows.length < EMPLOYEE_PAGE_SIZE) break;
+  }
+  return all;
+}
+
 interface DashboardMetrics {
   active_employees: number;
   headcount_total: number;
@@ -94,7 +108,7 @@ export default function AdminDashboardPage() {
       .catch(() => undefined);
     Promise.allSettled([
       apiFetch<Period[]>("/api/admin/payroll/periods"),
-      apiFetch<Employee[]>("/api/admin/employees"),
+      fetchAllEmployees(),
     ]).then(([p, e]) => {
       if (p.status === "fulfilled") setPeriods(p.value || []);
       if (e.status === "fulfilled") setEmployees(e.value || []);

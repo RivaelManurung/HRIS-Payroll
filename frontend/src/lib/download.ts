@@ -1,6 +1,6 @@
 import { apiFetch } from "@/lib/api";
 
-// Report downloads need the bearer token, so they go through fetch instead of a plain link.
+// Downloads go through apiFetch so the session cookie and CSRF header travel with them and errors surface as toasts.
 export async function downloadFile(path: string, filename: string): Promise<void> {
   const blob = await apiFetch<Blob>(path);
   const url = window.URL.createObjectURL(blob);

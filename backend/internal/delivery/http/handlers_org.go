@@ -104,10 +104,16 @@ func (s *Server) validateDepartment(tx *sql.Tx, companyID, selfID string, in *de
 		}
 		for rows.Next() {
 			var id, parent string
-			_ = rows.Scan(&id, &parent)
+			if err := rows.Scan(&id, &parent); err != nil {
+				rows.Close()
+				return http.StatusInternalServerError, "Gagal memeriksa induk departemen"
+			}
 			parents[id] = parent
 		}
 		rows.Close()
+		if rows.Err() != nil {
+			return http.StatusInternalServerError, "Gagal memeriksa induk departemen"
+		}
 		if _, ok := parents[in.ParentID]; !ok {
 			return http.StatusBadRequest, "Departemen induk tidak ditemukan"
 		}
@@ -117,8 +123,10 @@ func (s *Server) validateDepartment(tx *sql.Tx, companyID, selfID string, in *de
 	}
 	if in.HeadID != "" {
 		var ok bool
-		_ = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1
-			AND employee_external_id = $2 AND period_id IS NULL AND is_active)`, companyID, in.HeadID).Scan(&ok)
+		if err := scanOptional(tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1
+			AND employee_external_id = $2 AND period_id IS NULL AND is_active)`, companyID, in.HeadID), &ok); err != nil {
+			return http.StatusInternalServerError, "Gagal memeriksa kepala departemen"
+		}
 		if !ok {
 			return http.StatusBadRequest, "Kepala departemen harus karyawan aktif"
 		}
@@ -142,7 +150,10 @@ func (s *Server) saveDepartment(w http.ResponseWriter, r *http.Request, id strin
 
 	if id != "" {
 		var exists bool
-		_ = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM departments WHERE id = $1 AND company_id = $2)`, id, claims.CompanyID).Scan(&exists)
+		if err := scanOptional(tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM departments WHERE id = $1 AND company_id = $2)`, id, claims.CompanyID), &exists); err != nil {
+			internalError(w, r, err)
+			return
+		}
 		if !exists {
 			writeError(w, http.StatusNotFound, "Departemen tidak ditemukan")
 			return

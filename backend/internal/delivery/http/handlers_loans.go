@@ -69,7 +69,12 @@ func (s *Server) HandleListLoans(w http.ResponseWriter, r *http.Request) {
 			query += fmt.Sprintf(` AND %s = $%d`, f.column, len(args))
 		}
 	}
-	rows, err := s.DB.Query(query+` ORDER BY (l.status = 'active') DESC, l.created_at DESC LIMIT 200`, args...)
+	page := pageOf(r, 200)
+	if !s.setTotal(w, r, page, query, args) {
+		return
+	}
+	paged, pagedArgs := page.withPage(query, `(l.status = 'active') DESC, l.created_at DESC`, args)
+	rows, err := s.DB.Query(paged, pagedArgs...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal memuat pinjaman")
 		return
@@ -114,8 +119,9 @@ func (s *Server) HandleGetLoan(w http.ResponseWriter, r *http.Request) {
 		var due time.Time
 		var status, period string
 		var amount, principal, interest int64
-		if rows.Scan(&seq, &due, &amount, &principal, &interest, &status, &period) != nil {
-			continue
+		if err := rows.Scan(&seq, &due, &amount, &principal, &interest, &status, &period); err != nil {
+			internalError(w, r, err)
+			return
 		}
 		installments = append(installments, map[string]interface{}{"seq": seq, "due_month": due.Format("2006-01-02"), "amount": amount,
 			"principal": principal, "interest": interest, "status": status, "period": period})
@@ -146,13 +152,19 @@ func (s *Server) HandleGetLoan(w http.ResponseWriter, r *http.Request) {
 	}
 	summary["penalty_owed"] = penaltyOwed
 	var prepaid int64
-	_ = s.DB.QueryRow(`SELECT COALESCE(SUM(amount), 0) FROM loan_ledger WHERE loan_id = $1::uuid AND kind = 'prepayment'`, id).Scan(&prepaid)
+	if err := scanOptional(s.DB.QueryRow(`SELECT COALESCE(SUM(amount), 0) FROM loan_ledger WHERE loan_id = $1::uuid AND kind = 'prepayment'`, id), &prepaid); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	summary["prepaid_principal"] = prepaid
 	if v.Status != "active" {
 		summary["arrears"], summary["outstanding_principal"], summary["outstanding_interest"] = int64(0), int64(0), int64(0)
 	}
 	var rules json.RawMessage
-	_ = s.DB.QueryRow(`SELECT rules_snapshot FROM loans WHERE id = $1::uuid`, id).Scan(&rules)
+	if err := scanOptional(s.DB.QueryRow(`SELECT rules_snapshot FROM loans WHERE id = $1::uuid`, id), &rules); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"loan": v, "installments": installments, "summary": summary, "ledger": ledger, "rules": rules})
 }
 

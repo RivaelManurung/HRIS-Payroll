@@ -47,11 +47,11 @@ func (s *Server) loadCustomValues(companyID, entity, recordID string) map[string
 	return out
 }
 
-func (s *Server) recordExists(companyID string, e customEntity, recordID string) bool {
+func (s *Server) recordExists(companyID string, e customEntity, recordID string) (bool, error) {
 	var ok bool
 	// e.Table comes from the constant registry above, never from the request.
-	_ = s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM `+e.Table+` WHERE id = $1::uuid AND company_id = $2)`, recordID, companyID).Scan(&ok)
-	return ok
+	err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM `+e.Table+` WHERE id = $1::uuid AND company_id = $2)`, recordID, companyID), &ok)
+	return ok, err
 }
 
 func (s *Server) HandleGetCustomValues(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +67,12 @@ func (s *Server) HandleGetCustomValues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	if !s.recordExists(claims.CompanyID, e, id) {
+	exists, err := s.recordExists(claims.CompanyID, e, id)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if !exists {
 		writeError(w, http.StatusNotFound, "Data tidak ditemukan")
 		return
 	}
@@ -94,7 +99,12 @@ func (s *Server) HandlePutCustomValues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	if !s.recordExists(claims.CompanyID, e, id) {
+	exists, err := s.recordExists(claims.CompanyID, e, id)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if !exists {
 		writeError(w, http.StatusNotFound, "Data tidak ditemukan")
 		return
 	}

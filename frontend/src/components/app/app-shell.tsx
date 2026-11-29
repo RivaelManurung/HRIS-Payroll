@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Fragment } from "react";
 import { ArrowLeft, ChevronsUpDown, LayoutGrid, KeyRound, LogOut, PanelLeft, Search, Check } from "lucide-react";
-import { apiFetch, getAuthToken, getAuthUser, clearAuthSession, logoutSession, setAuthSession, UserSession } from "@/lib/api";
+import { apiFetch, getAuthUser, clearAuthSession, logoutSession, setAuthSession, PASSWORD_PAGE, UserSession } from "@/lib/api";
 import { activeItem, canAccess, homeFor, matchedPrefix, navFor, setDisabledMenus } from "@/lib/roles";
 import { usePendingCount } from "@/lib/approvals";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -97,11 +97,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       .then((me) => {
         const current = getAuthUser();
         if (!current) return;
-        const changed = JSON.stringify(current.permissions) !== JSON.stringify(me.permissions) || current.role !== me.role;
+        const mustChange = me.must_change_password === true;
+        const changed =
+          JSON.stringify(current.permissions) !== JSON.stringify(me.permissions) ||
+          current.role !== me.role ||
+          (current.must_change_password === true) !== mustChange;
         if (changed) {
-          setAuthSession(getAuthToken() ?? "", { ...current, role: me.role, permissions: me.permissions });
-          setUser({ ...current, role: me.role, permissions: me.permissions });
+          const next = { ...current, role: me.role, permissions: me.permissions, must_change_password: mustChange };
+          setAuthSession(next);
+          setUser(next);
         }
+        if (mustChange && window.location.pathname !== PASSWORD_PAGE) router.replace(PASSWORD_PAGE);
       })
       .catch(() => {
         clearAuthSession();
@@ -148,17 +154,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const handleSwitchCompany = async (targetCompanyId: string, targetName: string) => {
     try {
-      const res = await apiFetch<{ token: string; user: UserSession }>("/api/admin/companies/switch", {
+      await apiFetch("/api/admin/companies/switch", {
         method: "POST",
         body: JSON.stringify({ company_id: targetCompanyId }),
       });
-      if (res?.token && res?.user) {
-        setAuthSession(res.token, res.user);
-        setUser(res.user);
-        setCompanyName(targetName);
-        toast.success(`Beralih ke ${targetName}`);
-        window.location.reload();
-      }
+      const me = await apiFetch<UserSession>("/api/auth/me");
+      setAuthSession(me);
+      setUser(me);
+      setCompanyName(targetName);
+      toast.success(`Beralih ke ${targetName}`);
+      window.location.reload();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Gagal beralih organisasi");
     }

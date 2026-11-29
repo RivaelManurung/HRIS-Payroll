@@ -88,12 +88,18 @@ func (s *Server) HandleGetBonusRun(w http.ResponseWriter, r *http.Request) {
 		var months int
 		var basis, amount int64
 		var excluded bool
-		if rows.Scan(&itemID, &ext, &name, &months, &basis, &amount, &excluded, &notes) == nil {
-			items = append(items, map[string]interface{}{
-				"id": itemID, "employee_id": ext, "employee_name": name, "service_months": months,
-				"basis_amount": basis, "amount": amount, "excluded": excluded, "notes": notes,
-			})
+		if err := rows.Scan(&itemID, &ext, &name, &months, &basis, &amount, &excluded, &notes); err != nil {
+			internalError(w, r, err)
+			return
 		}
+		items = append(items, map[string]interface{}{
+			"id": itemID, "employee_id": ext, "employee_name": name, "service_months": months,
+			"basis_amount": basis, "amount": amount, "excluded": excluded, "notes": notes,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		internalError(w, r, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"run": run, "items": items})
 }
@@ -185,11 +191,18 @@ func (s *Server) HandleCreateBonusRun(w http.ResponseWriter, r *http.Request) {
 	var people []candidate
 	for rows.Next() {
 		var c candidate
-		if rows.Scan(&c.ext, &c.join, &c.base, &c.fixd) == nil {
-			people = append(people, c)
+		if err := rows.Scan(&c.ext, &c.join, &c.base, &c.fixd); err != nil {
+			rows.Close()
+			internalError(w, r, err)
+			return
 		}
+		people = append(people, c)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		internalError(w, r, err)
+		return
+	}
 
 	for _, c := range people {
 		basis := c.base

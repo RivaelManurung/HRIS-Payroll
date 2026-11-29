@@ -158,15 +158,21 @@ func (s *Server) HandleGetPerson(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var baseSalary int64
-	_ = s.DB.QueryRow(`SELECT base_salary FROM salary_structures WHERE company_id = $1 AND employee_external_id = $2
-		ORDER BY effective_start_date DESC LIMIT 1`, claims.CompanyID, ext).Scan(&baseSalary)
+	if err := scanOptional(s.DB.QueryRow(`SELECT base_salary FROM salary_structures WHERE company_id = $1 AND employee_external_id = $2
+		ORDER BY effective_start_date DESC LIMIT 1`, claims.CompanyID, ext), &baseSalary); err != nil {
+		internalError(w, r, err)
+		return
+	}
 
 	var supervisorExt, supervisorName string
-	_ = s.DB.QueryRow(`SELECT m.supervisor_external_id,
+	if err := scanOptional(s.DB.QueryRow(`SELECT m.supervisor_external_id,
 		COALESCE((SELECT es.name FROM employee_snapshots es WHERE es.company_id = m.company_id
 		          AND es.employee_external_id = m.supervisor_external_id AND es.period_id IS NULL LIMIT 1), m.supervisor_external_id)
 		FROM supervisor_mappings m WHERE m.company_id = $1 AND m.employee_external_id = $2`, claims.CompanyID, ext,
-	).Scan(&supervisorExt, &supervisorName)
+	), &supervisorExt, &supervisorName); err != nil {
+		internalError(w, r, err)
+		return
+	}
 
 	balances := []leaveBalanceRow{}
 	if rows, err := s.DB.Query(`SELECT lt.name, COALESCE(SUM(l.amount), 0)::float8

@@ -105,13 +105,13 @@ func (s *Server) HandleGetTaxRules(w http.ResponseWriter, r *http.Request) {
 		"ptkp":    map[string]interface{}{"effective_from": rs.PTKPFrom, "values": ptkp},
 		"bpjs":    map[string]interface{}{"effective_from": rs.BPJSFrom, "rates": rs.BPJS},
 		"biaya_jabatan": map[string]interface{}{
-			"rate": tax.BiayaJabatanRate, "annual_cap": tax.BiayaJabatanAnnualCap, "monthly_cap": tax.BiayaJabatanAnnualCap / 12,
+			"effective_from": rs.OccupationalFrom, "rate": rs.Occupational.Rate, "annual_cap": rs.Occupational.AnnualCap, "monthly_cap": rs.Occupational.MonthlyCap,
 		},
 		"versions": versions,
 	})
 }
 
-var ruleTables = map[string]string{"ter": "ter_rates", "pasal17": "pph21_brackets", "ptkp": "ptkp_values", "bpjs": "bpjs_rules"}
+var ruleTables = map[string]string{"ter": "ter_rates", "pasal17": "pph21_brackets", "ptkp": "ptkp_values", "bpjs": "bpjs_rules", "biaya_jabatan": "occupational_cost_rules"}
 
 // HandleAddTaxRuleVersion appends a new version of one rule set. History is never edited: the database refuses it.
 func (s *Server) HandleAddTaxRuleVersion(w http.ResponseWriter, r *http.Request) {
@@ -128,6 +128,9 @@ func (s *Server) HandleAddTaxRuleVersion(w http.ResponseWriter, r *http.Request)
 		Brackets      []bracketDTO            `json:"brackets"`
 		Values        []ptkpDTO               `json:"values"`
 		Rates         *bpjsRates              `json:"rates"`
+		Rate          float64                 `json:"rate"`
+		MonthlyCap    int64                   `json:"monthly_cap"`
+		AnnualCap     int64                   `json:"annual_cap"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&raw); err != nil {
 		writeError(w, http.StatusBadRequest, "Data tidak valid")
@@ -136,6 +139,11 @@ func (s *Server) HandleAddTaxRuleVersion(w http.ResponseWriter, r *http.Request)
 	from, err := time.Parse(dateLayout, raw.EffectiveFrom)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "Tanggal efektif tidak valid (gunakan YYYY-MM-DD)")
+		return
+	}
+	occupational := tax.OccupationalRule{Rate: raw.Rate, MonthlyCap: raw.MonthlyCap, AnnualCap: raw.AnnualCap}
+	if kind == "biaya_jabatan" && (!occupational.Valid() || occupational.MonthlyCap > maxRuleMoney || occupational.AnnualCap > maxRuleMoney) {
+		writeError(w, http.StatusBadRequest, "Biaya jabatan: tarif harus pecahan 0-1 dan batas bulanan/tahunan bilangan rupiah positif")
 		return
 	}
 	if msg := validateRuleVersion(kind, raw.Categories, raw.Brackets, raw.Values, raw.Rates); msg != "" {
@@ -171,7 +179,7 @@ func (s *Server) HandleAddTaxRuleVersion(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusConflict, "Tanggal efektif jatuh pada atau sebelum periode payroll yang sudah dikunci; gunakan tanggal setelah periode terakhir yang terkunci.")
 		return
 	}
-	n, err := insertRuleVersion(tx, kind, from, raw.Categories, raw.Brackets, raw.Values, raw.Rates)
+	n, err := insertRuleVersion(tx, kind, from, raw.Categories, raw.Brackets, raw.Values, raw.Rates, occupational)
 	if err != nil {
 		if pe, isPQ := err.(*pq.Error); isPQ && pe.Code == "23505" {
 			writeError(w, http.StatusConflict, "Versi aturan dengan tanggal efektif tersebut sudah ada")
@@ -261,7 +269,7 @@ func validateRuleVersion(kind string, cats map[string][]terTierDTO, brackets []b
 	return ""
 }
 
-func insertRuleVersion(tx execer, kind string, from time.Time, cats map[string][]terTierDTO, brackets []bracketDTO, values []ptkpDTO, rates *bpjsRates) (int, error) {
+func insertRuleVersion(tx execer, kind string, from time.Time, cats map[string][]terTierDTO, brackets []bracketDTO, values []ptkpDTO, rates *bpjsRates, occupational tax.OccupationalRule) (int, error) {
 	d := from.Format(dateLayout)
 	n := 0
 	switch kind {
@@ -288,6 +296,10 @@ func insertRuleVersion(tx execer, kind string, from time.Time, cats map[string][
 			}
 			n++
 		}
+	case "biaya_jabatan":
+		_, err := tx.Exec(`INSERT INTO occupational_cost_rules (effective_start, rate, monthly_cap, annual_cap) VALUES ($1::date, $2, $3, $4)`,
+			d, occupational.Rate, occupational.MonthlyCap, occupational.AnnualCap)
+		return 1, err
 	case "bpjs":
 		_, err := tx.Exec(`INSERT INTO bpjs_rules (jht_employee_rate, jht_employer_rate, jp_employee_rate, jp_employer_rate, jp_wage_ceiling, jkm_employer_rate,
 			jkk_risk_class_1_rate, jkk_risk_class_2_rate, jkk_risk_class_3_rate, jkk_risk_class_4_rate, jkk_risk_class_5_rate,

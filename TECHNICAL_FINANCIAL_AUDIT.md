@@ -153,6 +153,24 @@ Perbaikan dikerjakan dalam tujuh paket berurutan, masing-masing dengan tes yang 
 Isi NPWP perusahaan, rekening debit (Pengaturan > Payroll), kelas risiko JKK, serta NIK, jenis kelamin, tanggal lahir, nomor KPJ dan BPJS tiap karyawan; verifikasi angka TER/PTKP/BPJS seed terhadap regulasi berlaku; set `JWT_SECRET`, `DATA_ENCRYPTION_KEY` (tepat 32 karakter), `APP_URL`, `CORS_ALLOWED_ORIGINS` (dan `TRUSTED_PROXIES` bila di belakang proxy); buat admin sungguhan lalu jalankan `go run ./cmd/migrate harden-production`. Rotasi `DATA_ENCRYPTION_KEY` dari nilai cadangan akan membuat data terenkripsi lama tidak terbaca, jadi perlu rencana rotasi. Langkah rinci ada di `docs/ops/RUNBOOK.md`.
 
 
+### 6b. Tambahan setelah push pertama (W8–W9, migrasi 063–065)
+
+| Paket | ID | Hasil |
+|---|---|---|
+| W8 | DB-09 | ±110 galat tertelan di handler kini dikembalikan (500), bukan nol/kosong diam-diam. Efek samping yang terungkap dan diperbaiki: dasbor selalu 0 untuk lowongan dan wawancara, pengunci skala KPI saat kalibrasi tidak pernah berlaku, ekspor bank gagal untuk baris dengan bank NULL |
+| W8 | DB-16, DB-17, DB-19, DB-26 | Pagination `?page=&limit=` (maks 200, header `X-Total-Count`) pada karyawan, KPI, kehadiran, kontrak, mutasi, disiplin, offboarding, pinjaman. Finalisasi KPI dan akrual cuti tidak lagi N+1 (jumlah query tetap). Indeks audit log (migrasi 063). Agregat dasbor satu query. Belum: kandidat, lamaran, wawancara, requisisi, penawaran, bonus (masih LIMIT keras) |
+| W8 | DYN-04 | Biaya jabatan berversi (`occupational_cost_rules`, migrasi 064), satu fungsi dipakai mesin dan bukti potong; BPA1 per tahun pajak parameter |
+| W8 | DB-21 | Pemeriksaan karyawan satu perusahaan pada jalur tulis uang yang tersisa |
+| W9 | SEC-07 | Token tidak lagi di localStorage: cookie `payroll_session` (HttpOnly, SameSite=Lax, Secure di production), perlindungan CSRF (header `X-Requested-With` + pemeriksaan Origin untuk mutasi berbasis cookie), Bearer tetap didukung untuk klien API (`X-Client: api`) |
+| W9 | SEC-17 | `must_change_password` (migrasi 065): reset admin mewajibkan ganti kata sandi saat login; rute lain 403 sampai diganti |
+| W9 | SEC-16 | Alat `go run ./cmd/migrate encrypt-legacy-pii` (dry-run bawaan, `--apply` transaksional dan idempoten). Dry-run pada database uji menemukan 12 nilai plaintext; belum dijalankan pada data mana pun |
+| W9 | Frontend | Parameter tombol BPA1, e-Bupot, SIPP/e-Dabu diselaraskan dengan API; tombol massal yang selalu 400 dihapus |
+
+**Verifikasi akhir (setelah W9):** `go vet`, `gofmt` bersih; `go test -race ./... -p 1` 32 paket hijau; frontend `tsc`, ESLint, vitest (40), dan `npm run build` (87 halaman) hijau. Migrasi 063–065 diterapkan ke `payroll_db` lewat runner dengan cadangan `~/backups/payroll_db-before-063-065-2026-11-29-1316.dump`.
+
+**Masih terbuka dan butuh keputusan (tidak dikerjakan karena tidak boleh ditebak):** tabel TER kategori B dan C serta PTKP K/I/* (FIN-15, DYN-03); prorata karyawan masuk/keluar dan pesangon (FIN-09, FIN-24); tabel batas jam lembur pekan kerja 6 hari (DYN-05); ambang persetujuan kedua bonus/penyesuaian (FIN-22); `locked_at` untuk 24 periode paid dan konversi `timestamptz` (DB-04/13); saldo cuti SICK negatif (DB-24); regenerasi data Desember dev (FIN-03); alur refund sisa potongan pinjaman; hitungan Super Admin terakhir lintas perusahaan; pembulatan A1 setengah-naik (selisih maksimum Rp 1); default pagination 25 versus batas lama. Lampiran DYN-21 dan DYN-26 (endpoint publik dan pemetaan host-perusahaan) dilewati karena besar dan butuh keputusan bisnis.
+
+
 ---
 
 # Lampiran A — Keuangan dan transaksi payroll

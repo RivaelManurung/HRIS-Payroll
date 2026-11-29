@@ -94,7 +94,12 @@ func (s *Server) HandleListContracts(w http.ResponseWriter, r *http.Request) {
 		query += ` AND c.employee_external_id = $2`
 		args = append(args, ext)
 	}
-	rows, err := s.DB.Query(query+` ORDER BY c.start_date DESC LIMIT 500`, args...)
+	page := pageOf(r, 500)
+	if !s.setTotal(w, r, page, query, args) {
+		return
+	}
+	paged, pagedArgs := page.withPage(query, `c.start_date DESC`, args)
+	rows, err := s.DB.Query(paged, pagedArgs...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal memuat kontrak")
 		return
@@ -283,7 +288,12 @@ func (s *Server) HandleListMovements(w http.ResponseWriter, r *http.Request) {
 		query += ` AND m.employee_external_id = $2`
 		args = append(args, ext)
 	}
-	rows, err := s.DB.Query(query+` ORDER BY m.effective_date DESC, m.created_at DESC LIMIT 300`, args...)
+	page := pageOf(r, 300)
+	if !s.setTotal(w, r, page, query, args) {
+		return
+	}
+	paged, pagedArgs := page.withPage(query, `m.effective_date DESC, m.created_at DESC`, args)
+	rows, err := s.DB.Query(paged, pagedArgs...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal memuat mutasi")
 		return
@@ -388,8 +398,11 @@ func (s *Server) HandleCreateMovement(w http.ResponseWriter, r *http.Request) {
 		}
 		if *in.ManagerID != "" {
 			var ok bool
-			_ = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL AND is_active)`,
-				claims.CompanyID, *in.ManagerID).Scan(&ok)
+			if err := scanOptional(tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL AND is_active)`,
+				claims.CompanyID, *in.ManagerID), &ok); err != nil {
+				internalError(w, r, err)
+				return
+			}
 			if !ok {
 				writeError(w, http.StatusBadRequest, "Atasan tidak ditemukan")
 				return

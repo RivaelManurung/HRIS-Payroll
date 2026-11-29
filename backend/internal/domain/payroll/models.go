@@ -56,6 +56,7 @@ type RulesBundle struct {
 	TERTiers             map[string][]tax.TERTier // Key: "A", "B", "C"
 	TaxBrackets          []tax.TaxBracket
 	PTKPValues           map[string]int64
+	Occupational         tax.OccupationalRule
 	NonNpwpSurchargeRate float64
 	UnpaidLeaveDivisor   int // Default 21 or 22 (TODO-VERIFY)
 	Settings             map[string]interface{}
@@ -65,11 +66,13 @@ type RulesBundle struct {
 // RulesVersion names the effective date of each rule set a calculation used (ISO dates); it is stored in the
 // result snapshot so a locked period can prove which rates applied.
 type RulesVersion struct {
-	TER      string `json:"ter"`
-	Pasal17  string `json:"pasal17"`
-	PTKP     string `json:"ptkp"`
-	BPJS     string `json:"bpjs"`
-	JKKClass int    `json:"jkk_risk_class"`
+	TER     string `json:"ter"`
+	Pasal17 string `json:"pasal17"`
+	PTKP    string `json:"ptkp"`
+	BPJS    string `json:"bpjs"`
+	// Occupational is the biaya jabatan rule version.
+	Occupational string `json:"occupational,omitempty"`
+	JKKClass     int    `json:"jkk_risk_class"`
 }
 
 // AnomalyFlag represents potential discrepancies discovered during calculation

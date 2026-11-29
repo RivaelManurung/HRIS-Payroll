@@ -91,7 +91,7 @@ function MonthlyTab() {
       toast.error(e instanceof Error ? e.message : "Gagal mengunduh"));
 
   const exportEbupot = () =>
-    downloadCsv(`/api/admin/tax/ebupot?period_id=${periodId}`, `ebupot_${data?.period.name.replace(/\s+/g, "_") ?? periodId}.csv`).catch((e) =>
+    downloadCsv(`/api/admin/tax/ebupot?period=${periodId}`, `ebupot_${data?.period.name.replace(/\s+/g, "_") ?? periodId}.csv`).catch((e) =>
       toast.error(e instanceof Error ? e.message : "Gagal mengunduh e-Bupot CSV"));
 
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -99,24 +99,24 @@ function MonthlyTab() {
   const [previewTitle, setPreviewTitle] = useState("Bukti Potong BPA1");
   const [previewFilename, setPreviewFilename] = useState("BPA1.pdf");
 
-  const previewBpa1 = async (empId?: string, empName?: string) => {
-    const url = empId ? `/api/admin/tax/bpa1?period_id=${periodId}&employee_id=${empId}` : `/api/admin/tax/bpa1?period_id=${periodId}`;
-    const fname = empId ? `BPA1_${empId}_${periodId}.pdf` : `BPA1_${data?.period.name.replace(/\s+/g, "_") ?? periodId}.pdf`;
+  const previewBpa1 = async (empId: string, empName: string) => {
+    const url = `/api/admin/tax/bpa1?period=${periodId}&employee_id=${encodeURIComponent(empId)}`;
+    const fname = `BPA1_${empId}_${periodId}.pdf`;
     try {
       const blob = await apiFetch<Blob>(url);
       const blobUrl = URL.createObjectURL(blob);
       setPreviewPdfUrl(blobUrl);
       setPreviewFilename(fname);
-      setPreviewTitle(empName ? `Bukti Potong BPA1 - ${empName}` : `Bukti Potong BPA1 - Periode ${data?.period.name ?? ""}`);
+      setPreviewTitle(`Bukti Potong BPA1 - ${empName}`);
       setPreviewOpen(true);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Gagal memuat pratinjau BPA1");
     }
   };
 
-  const exportBpa1 = (empId?: string) => {
-    const url = empId ? `/api/admin/tax/bpa1?period_id=${periodId}&employee_id=${empId}` : `/api/admin/tax/bpa1?period_id=${periodId}`;
-    const fname = empId ? `BPA1_${empId}_${periodId}.pdf` : `BPA1_${data?.period.name.replace(/\s+/g, "_") ?? periodId}.pdf`;
+  const exportBpa1 = (empId: string) => {
+    const url = `/api/admin/tax/bpa1?period=${periodId}&employee_id=${encodeURIComponent(empId)}`;
+    const fname = `BPA1_${empId}_${periodId}.pdf`;
     downloadFile(url, fname).catch((e) => toast.error(e instanceof Error ? e.message : "Gagal mengunduh Bukti Potong BPA1"));
   };
 
@@ -129,9 +129,6 @@ function MonthlyTab() {
             <Button variant="outline" size="sm" disabled={!data} onClick={exportCsv} className="h-9 text-sm bg-card">Unduh CSV</Button>
             <Button variant="outline" size="sm" disabled={!data} onClick={exportEbupot} className="h-9 gap-1.5 text-sm bg-card border-warning/30 text-warning hover:bg-accent">
               <Download className="size-4" /> Ekspor e-Bupot (CSV)
-            </Button>
-            <Button variant="outline" size="sm" disabled={!data} onClick={() => previewBpa1()} className="h-9 gap-1.5 text-sm bg-card border-blue-300 text-blue-800 hover:bg-blue-50">
-              <Eye className="size-4" /> Pratinjau BPA1 (PDF)
             </Button>
           </div>
         )}
@@ -245,24 +242,24 @@ function AnnualTab() {
     apiFetch<{ items: AnnualRow[]; total_gross: number; total_tax: number }>(`/api/admin/tax/annual?year=${year}`).then(setData).catch((e) => toast.error(e instanceof Error ? e.message : "Gagal memuat rekap"));
   }, [year]);
 
-  const preview1721A1 = async (empId?: string, empName?: string) => {
-    const url = empId ? `/api/admin/tax/1721-a1?year=${year}&employee_id=${empId}` : `/api/admin/tax/1721-a1?year=${year}`;
-    const fname = empId ? `1721_A1_${empId}_${year}.pdf` : `1721_A1_Semua_${year}.pdf`;
+  const preview1721A1 = async (empId: string, empName: string) => {
+    const url = `/api/admin/tax/1721-a1?year=${year}&employee_id=${encodeURIComponent(empId)}`;
+    const fname = `1721_A1_${empId}_${year}.pdf`;
     try {
       const blob = await apiFetch<Blob>(url);
       const blobUrl = URL.createObjectURL(blob);
       setPreviewPdfUrl(blobUrl);
       setPreviewFilename(fname);
-      setPreviewTitle(empName ? `Formulir 1721-A1 - ${empName}` : `Formulir 1721-A1 - Tahun ${year}`);
+      setPreviewTitle(`Formulir 1721-A1 - ${empName}`);
       setPreviewOpen(true);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Gagal memuat pratinjau 1721-A1");
     }
   };
 
-  const export1721A1 = (empId?: string) => {
-    const url = empId ? `/api/admin/tax/1721-a1?year=${year}&employee_id=${empId}` : `/api/admin/tax/1721-a1?year=${year}`;
-    const fname = empId ? `1721_A1_${empId}_${year}.pdf` : `1721_A1_Semua_${year}.pdf`;
+  const export1721A1 = (empId: string) => {
+    const url = `/api/admin/tax/1721-a1?year=${year}&employee_id=${encodeURIComponent(empId)}`;
+    const fname = `1721_A1_${empId}_${year}.pdf`;
     downloadFile(url, fname).catch((e) => toast.error(e instanceof Error ? e.message : "Gagal mengunduh Bukti Potong 1721-A1"));
   };
 
@@ -273,14 +270,6 @@ function AnnualTab() {
           <SelectTrigger aria-label="Tahun pajak" className="h-9 w-32 bg-card text-sm"><SelectValue /></SelectTrigger>
           <SelectContent>{[thisYear + 1, thisYear, thisYear - 1, thisYear - 2].map((y) => <SelectItem key={y} value={String(y)} className="text-sm">{y}</SelectItem>)}</SelectContent>
         </Select>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => preview1721A1()} className="h-9 gap-1.5 text-sm bg-card border-blue-300 text-blue-800 hover:bg-blue-50">
-            <Eye className="size-4" /> Pratinjau 1721-A1 Tahunan (PDF)
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => export1721A1()} className="h-9 gap-1.5 text-sm bg-card">
-            <Download className="size-4" /> Unduh PDF
-          </Button>
-        </div>
       </div>
       <p className="text-sm text-muted-foreground">Hanya periode yang sudah dikunci atau dibayar yang dihitung.</p>
       <div className="rounded-xl border border-border bg-card overflow-x-auto">

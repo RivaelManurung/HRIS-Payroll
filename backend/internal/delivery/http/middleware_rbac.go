@@ -22,6 +22,8 @@ type Principal struct {
 	PasswordChangedUnix int64
 	// TokensValidAfterUnix is set by logout; tokens issued at or before it are rejected.
 	TokensValidAfterUnix int64
+	// MustChangePassword is set while the account still uses an admin-issued temporary password (SEC-17).
+	MustChangePassword bool
 }
 
 func (p *Principal) Has(permission string) bool { return p != nil && p.Perms[permission] }
@@ -49,7 +51,7 @@ func (s *Server) loadPrincipal(userID, companyID string) (*Principal, error) {
 	var perms []string
 	err := s.DB.QueryRow(`
 		SELECT r.id::text, r.name, COALESCE(EXTRACT(EPOCH FROM u.password_changed_at), 0)::bigint,
-		       COALESCE(FLOOR(EXTRACT(EPOCH FROM u.tokens_valid_after)), 0)::bigint,
+		       COALESCE(FLOOR(EXTRACT(EPOCH FROM u.tokens_valid_after)), 0)::bigint, u.must_change_password,
 		       COALESCE(ARRAY_AGG(rp.permission) FILTER (WHERE rp.permission IS NOT NULL), '{}')
 		FROM users u
 		LEFT JOIN user_companies uc ON uc.user_id = u.id AND uc.company_id = $2::uuid
@@ -57,7 +59,7 @@ func (s *Server) loadPrincipal(userID, companyID string) (*Principal, error) {
 		LEFT JOIN role_permissions rp ON rp.role_id = r.id
 		WHERE u.id = $1 AND u.is_active = TRUE
 		  AND (u.company_id = $2::uuid OR uc.user_id IS NOT NULL OR r.name = 'Super Admin')
-		GROUP BY r.id, r.name, u.password_changed_at, u.tokens_valid_after`, userID, companyID).Scan(&p.RoleID, &p.Role, &p.PasswordChangedUnix, &p.TokensValidAfterUnix, pq.Array(&perms))
+		GROUP BY r.id, r.name, u.password_changed_at, u.tokens_valid_after, u.must_change_password`, userID, companyID).Scan(&p.RoleID, &p.Role, &p.PasswordChangedUnix, &p.TokensValidAfterUnix, &p.MustChangePassword, pq.Array(&perms))
 	if err != nil {
 		return nil, err
 	}

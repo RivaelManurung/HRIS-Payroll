@@ -19,6 +19,23 @@ Hanya prosedur yang sudah dicoba pada database sementara. Jangan menjalankan per
 
 `.env.example` memuat semuanya tanpa nilai rahasia. Di production API menolak start dan mencetak semua masalah konfigurasi sekaligus. Ia juga menolak start jika masih ada pengguna aktif dengan kata sandi `password` atau `password123`. Di luar production nilai bawaan dipakai dengan peringatan.
 
+## Sesi browser (cookie httpOnly)
+
+- Login mengatur cookie `payroll_session` (HttpOnly, SameSite=Lax, Path=/, umur = `JWT_TTL`, Secure bila `APP_ENV=production`). Token JSON hanya dikembalikan bila klien mengirim `X-Client: api`; klien API tetap memakai `Authorization: Bearer`, dan Bearer diutamakan atas cookie.
+- Permintaan berbasis cookie dengan metode POST/PUT/PATCH/DELETE wajib memuat `X-Requested-With: XMLHttpRequest`, dan bila ada header `Origin` harus termasuk `CORS_ALLOWED_ORIGINS`; selain itu 403.
+- SameSite=Lax mensyaratkan frontend dan API berada pada situs yang sama (mis. `app.contoh.id` dan `api.contoh.id`). Domain terpisah (mis. dua domain induk berbeda) tidak akan membawa cookie; letakkan keduanya di bawah satu domain induk atau di balik satu proxy.
+- Akun dengan kata sandi sementara (`users.must_change_password`, dinyalakan oleh reset admin) hanya dapat memanggil ganti kata sandi, logout, dan `/api/auth/me` (403 `PASSWORD_CHANGE_REQUIRED` untuk yang lain).
+
+## Enkripsi PII lama (SEC-16)
+
+Baris lama (`employee_snapshots.bank_account_no`, `employee_snapshots.npwp`, `employee_profiles.nik_enc`, `employee_profiles.kk_enc`) yang masih plaintext dienkripsi satu kali dengan alat berikut. Jalankan dari folder `backend`:
+
+1. Cadangkan database (`pg_dump -Fc`, lihat bagian Pencadangan) dan simpan `DATA_ENCRYPTION_KEY` yang sama dengan yang dipakai API.
+2. Dry-run (bawaan, tidak menulis): `DATABASE_URL=... DATA_ENCRYPTION_KEY=... go run ./cmd/migrate encrypt-legacy-pii`. Keluarannya menghitung per tabel/kolom: plaintext, sudah terenkripsi, dan terenkripsi yang tidak terbaca oleh kunci ini (angka terakhir harus 0; bila tidak, kunci salah, hentikan).
+3. Terapkan: tambahkan `-apply`. Seluruh perubahan berjalan dalam satu transaksi (gagal berarti tidak ada yang berubah) dan idempoten: nilai yang sudah berformat ciphertext dilewati, jadi aman diulang.
+4. Dengan `APP_ENV=production`, `-apply` menolak jalan bila kunci masih nilai cadangan pengembangan.
+5. Rotasi kunci belum didukung alat ini. Mengganti `DATA_ENCRYPTION_KEY` membuat seluruh nilai terenkripsi tak terbaca (dan `nik_hash` tidak cocok). Rotasi memerlukan dekripsi dengan kunci lama lalu enkripsi ulang dengan kunci baru, dan hash NIK dihitung ulang; rencanakan sebagai pekerjaan terpisah dengan cadangan.
+
 ## Instal bersih
 
 ```bash

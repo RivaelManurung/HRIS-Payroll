@@ -173,7 +173,10 @@ func (s *Server) HandleAssignKpi(w http.ResponseWriter, r *http.Request) {
 	added, skipped := 0, 0
 	for _, ext := range in.EmployeeIDs {
 		var known bool
-		_ = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL)`, c.CompanyID, ext).Scan(&known)
+		if err := scanOptional(tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL)`, c.CompanyID, ext), &known); err != nil {
+			internalError(w, r, err)
+			return
+		}
 		if !known {
 			writeError(w, http.StatusBadRequest, "Karyawan tidak ditemukan: "+ext)
 			return
@@ -222,7 +225,10 @@ func (s *Server) HandleAdvanceKpiCycle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var total, reviewed int
-	_ = tx.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE status = 'reviewed') FROM kpi_assignments WHERE cycle_id = $1::uuid`, id).Scan(&total, &reviewed)
+	if err := scanOptional(tx.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE status = 'reviewed') FROM kpi_assignments WHERE cycle_id = $1::uuid`, id), &total, &reviewed); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if status == "setup" && total == 0 {
 		writeError(w, http.StatusConflict, "Tugaskan KPI ke minimal satu karyawan sebelum siklus dimulai")
 		return
@@ -274,8 +280,11 @@ func (s *Server) HandleGetKpiAssignment(w http.ResponseWriter, r *http.Request) 
 	var name, cycle, tname string
 	var calibrated sql.NullString
 	var reason sql.NullString
-	_ = s.DB.QueryRow(`SELECT `+nameExpr("$2", "a.employee_external_id")+`, cy.name, t.name, a.calibrated_score::text, a.calibration_reason
-		FROM kpi_assignments a JOIN kpi_cycles cy ON cy.id = a.cycle_id JOIN kpi_templates t ON t.id = a.template_id WHERE a.id = $1::uuid`, a.ID, c.CompanyID).Scan(&name, &cycle, &tname, &calibrated, &reason)
+	if err := scanOptional(s.DB.QueryRow(`SELECT `+nameExpr("$2", "a.employee_external_id")+`, cy.name, t.name, a.calibrated_score::text, a.calibration_reason
+		FROM kpi_assignments a JOIN kpi_cycles cy ON cy.id = a.cycle_id JOIN kpi_templates t ON t.id = a.template_id WHERE a.id = $1::uuid`, a.ID, c.CompanyID), &name, &cycle, &tname, &calibrated, &reason); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	rows, err := s.DB.Query(`SELECT id::text, indicator, unit, target_value, weight, actual_value, self_score, supervisor_score, COALESCE(comments, '') FROM kpi_scores WHERE assignment_id = $1::uuid ORDER BY sort_order, indicator`, a.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal memuat indikator")
@@ -355,7 +364,10 @@ func (s *Server) saveKpiScores(w http.ResponseWriter, r *http.Request, self bool
 		return
 	}
 	var want int
-	_ = tx.QueryRow(`SELECT COUNT(*) FROM kpi_scores WHERE assignment_id = $1::uuid`, a.ID).Scan(&want)
+	if err := scanOptional(tx.QueryRow(`SELECT COUNT(*) FROM kpi_scores WHERE assignment_id = $1::uuid`, a.ID), &want); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	seen := map[string]bool{}
 	for _, sc := range in.Scores {
 		value := sc.SupervisorScore

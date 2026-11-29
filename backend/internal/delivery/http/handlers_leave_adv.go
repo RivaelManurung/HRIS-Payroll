@@ -92,56 +92,36 @@ func (s *Server) HandleLeaveAccrue(w http.ResponseWriter, r *http.Request) {
 
 	// If no leave type specified, pick the default Annual Leave (Cuti Tahunan)
 	if in.LeaveTypeID == "" {
-		_ = s.DB.QueryRow(`SELECT id::text FROM leave_types WHERE company_id = $1 AND is_paid = true ORDER BY created_at ASC LIMIT 1`, claims.CompanyID).Scan(&in.LeaveTypeID)
+		if err := scanOptional(s.DB.QueryRow(`SELECT id::text FROM leave_types WHERE company_id = $1 AND is_paid = true ORDER BY created_at ASC LIMIT 1`, claims.CompanyID), &in.LeaveTypeID); err != nil {
+			internalError(w, r, err)
+			return
+		}
 	}
 
-	if in.LeaveTypeID == "" {
+	var typeOK bool
+	if in.LeaveTypeID != "" {
+		if err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM leave_types WHERE id = $1::uuid AND company_id = $2)`, in.LeaveTypeID, claims.CompanyID), &typeOK); err != nil {
+			internalError(w, r, err)
+			return
+		}
+	}
+	if !typeOK {
 		writeError(w, http.StatusBadRequest, "Jenis cuti tidak ditemukan")
 		return
 	}
 
-	// Fetch active employees
-	rows, err := s.DB.Query(`
-		SELECT DISTINCT employee_external_id
+	res, err := s.DB.Exec(`
+		INSERT INTO leave_balance_ledgers (company_id, employee_external_id, leave_type_id, transaction_type, amount, notes)
+		SELECT DISTINCT company_id, employee_external_id, $2::uuid, 'accrual', $3::numeric, $4::text
 		FROM employee_snapshots
-		WHERE company_id = $1 AND is_active = true AND period_id IS NULL`, claims.CompanyID)
+		WHERE company_id = $1 AND is_active = true AND period_id IS NULL`,
+		claims.CompanyID, in.LeaveTypeID, in.Amount, in.Notes)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal memuat data karyawan")
+		internalError(w, r, err)
 		return
 	}
-	defer rows.Close()
-
-	var empIDs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err == nil {
-			empIDs = append(empIDs, id)
-		}
-	}
-
-	tx, err := s.DB.Begin()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal memulai transaksi")
-		return
-	}
-	defer tx.Rollback()
-
-	inserted := 0
-	for _, empID := range empIDs {
-		_, err := tx.Exec(`
-			INSERT INTO leave_balance_ledgers (
-				company_id, employee_external_id, leave_type_id, transaction_type, amount, notes
-			) VALUES ($1, $2, $3::uuid, 'accrual', $4, $5)`,
-			claims.CompanyID, empID, in.LeaveTypeID, in.Amount, in.Notes)
-		if err == nil {
-			inserted++
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal mencatat akrual cuti")
-		return
-	}
+	n, _ := res.RowsAffected()
+	inserted := int(n)
 
 	RecordAuditLog(s.DB, claims.UserID, "ACCRUE_LEAVE_BALANCE", "LeaveBalanceLedger", in.LeaveTypeID, map[string]interface{}{"count": inserted, "amount": in.Amount}, r.RemoteAddr)
 	writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -179,48 +159,19 @@ func (s *Server) HandleLeaveJointLeave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := s.DB.Query(`
-		SELECT DISTINCT employee_external_id
-		FROM employee_snapshots
-		WHERE company_id = $1 AND is_active = true AND period_id IS NULL`, claims.CompanyID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal memuat karyawan")
-		return
-	}
-	defer rows.Close()
-
-	var empIDs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err == nil {
-			empIDs = append(empIDs, id)
-		}
-	}
-
 	note := fmt.Sprintf("Potongan Cuti Bersama: %s (%s)", in.HolidayName, in.Date)
-	tx, err := s.DB.Begin()
+	res, err := s.DB.Exec(`
+		INSERT INTO leave_balance_ledgers (company_id, employee_external_id, leave_type_id, transaction_type, amount, notes)
+		SELECT DISTINCT company_id, employee_external_id, $2::uuid, 'usage', $3::numeric, $4::text
+		FROM employee_snapshots
+		WHERE company_id = $1 AND is_active = true AND period_id IS NULL`,
+		claims.CompanyID, annualLeaveTypeID, -in.Days, note)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal memulai transaksi")
+		internalError(w, r, err)
 		return
 	}
-	defer tx.Rollback()
-
-	deducted := 0
-	for _, empID := range empIDs {
-		_, err := tx.Exec(`
-			INSERT INTO leave_balance_ledgers (
-				company_id, employee_external_id, leave_type_id, transaction_type, amount, notes
-			) VALUES ($1, $2, $3::uuid, 'usage', $4, $5)`,
-			claims.CompanyID, empID, annualLeaveTypeID, -in.Days, note)
-		if err == nil {
-			deducted++
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal memproses potongan cuti bersama")
-		return
-	}
+	n, _ := res.RowsAffected()
+	deducted := int(n)
 
 	RecordAuditLog(s.DB, claims.UserID, "DEDUCT_JOINT_LEAVE", "LeaveBalanceLedger", annualLeaveTypeID, map[string]interface{}{"count": deducted, "name": in.HolidayName}, r.RemoteAddr)
 	writeJSON(w, http.StatusOK, map[string]interface{}{

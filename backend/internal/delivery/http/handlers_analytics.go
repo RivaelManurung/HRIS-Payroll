@@ -44,6 +44,9 @@ func (s *Server) runReport(title string, columns []string, numeric []bool, query
 	return t, rows.Err()
 }
 
+// reportScreenRows caps the on-screen report when the client sends no limit.
+const reportScreenRows = 1000
+
 var reportKinds = map[string]bool{"headcount": true, "turnover": true, "payroll-cost": true, "leave": true, "contracts": true, "attendance": true}
 
 // HandleReport serves one report as JSON, or as an audited CSV/XLSX/PDF with ?format=csv|xlsx|pdf.
@@ -169,7 +172,21 @@ func (s *Server) HandleReport(w http.ResponseWriter, r *http.Request) {
 		writeCSV(w, "laporan-"+kind+".csv", t.Columns, out)
 		return
 	}
+	// Exports above stay complete and audited; only the on-screen JSON is windowed.
+	page := pageOf(r, reportScreenRows)
+	if page.explicit {
+		w.Header().Set("X-Total-Count", strconv.Itoa(len(t.Rows)))
+	}
+	t.Rows = windowRows(t.Rows, page)
 	writeJSON(w, http.StatusOK, t)
+}
+
+// windowRows returns the slice of rows the page asks for without mutating the report.
+func windowRows(rows [][]string, p pageWindow) [][]string {
+	if p.Offset >= len(rows) {
+		return [][]string{}
+	}
+	return rows[p.Offset:min(p.Offset+p.Limit, len(rows))]
 }
 
 // HandleCustomReport provides a dynamic custom report builder
@@ -314,18 +331,24 @@ func (s *Server) HandleDashboardMetrics(w http.ResponseWriter, r *http.Request) 
 	cid := claims.CompanyID
 
 	var totalEmployees int
-	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM employee_snapshots WHERE company_id = $1 AND period_id IS NULL AND is_active = true`, cid).Scan(&totalEmployees)
+	if err := scanOptional(s.DB.QueryRow(`SELECT COUNT(*) FROM employee_snapshots WHERE company_id = $1 AND period_id IS NULL AND is_active = true`, cid), &totalEmployees); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if totalEmployees == 0 {
 		totalEmployees = 1
 	}
 
 	// 1. Today's attendance
 	var presentToday, lateToday int
-	_ = s.DB.QueryRow(`
+	if err := scanOptional(s.DB.QueryRow(`
 		SELECT COUNT(*) FILTER (WHERE clock_in IS NOT NULL),
 		       COUNT(*) FILTER (WHERE late_minutes > 0)
 		FROM attendance_records
-		WHERE company_id = $1 AND work_date = CURRENT_DATE`, cid).Scan(&presentToday, &lateToday)
+		WHERE company_id = $1 AND work_date = CURRENT_DATE`, cid), &presentToday, &lateToday); err != nil {
+		internalError(w, r, err)
+		return
+	}
 
 	attRate := float64(presentToday) / float64(totalEmployees) * 100
 
@@ -343,16 +366,25 @@ func (s *Server) HandleDashboardMetrics(w http.ResponseWriter, r *http.Request) 
 		FROM generate_series(CURRENT_DATE - INTERVAL '13 days', CURRENT_DATE, INTERVAL '1 day') as d(day)
 		LEFT JOIN attendance_records a ON a.company_id = $1 AND a.work_date = d.day::date
 		GROUP BY d.day ORDER BY d.day ASC`, cid)
-	if err == nil {
-		for dRows.Next() {
-			var dt string
-			var pres int
-			if err := dRows.Scan(&dt, &pres); err == nil {
-				rate := float64(pres) / float64(totalEmployees) * 100
-				days = append(days, dayStat{Date: dt, Present: pres, Total: totalEmployees, Rate: rate})
-			}
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	for dRows.Next() {
+		var dt string
+		var pres int
+		if err := dRows.Scan(&dt, &pres); err != nil {
+			dRows.Close()
+			internalError(w, r, err)
+			return
 		}
-		dRows.Close()
+		rate := float64(pres) / float64(totalEmployees) * 100
+		days = append(days, dayStat{Date: dt, Present: pres, Total: totalEmployees, Rate: rate})
+	}
+	dRows.Close()
+	if err := dRows.Err(); err != nil {
+		internalError(w, r, err)
+		return
 	}
 
 	// 3. Demographics: Gender & Age
@@ -363,44 +395,41 @@ func (s *Server) HandleDashboardMetrics(w http.ResponseWriter, r *http.Request) 
 		LEFT JOIN employee_profiles ep ON ep.company_id = es.company_id AND ep.employee_external_id = es.employee_external_id
 		WHERE es.company_id = $1 AND es.period_id IS NULL AND es.is_active = true
 		GROUP BY ep.gender`, cid)
-	if err == nil {
-		for gRows.Next() {
-			var g string
-			var cnt int
-			if err := gRows.Scan(&g, &cnt); err == nil {
-				if g != "female" {
-					g = "male"
-				}
-				genderMap[g] += cnt
-			}
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	for gRows.Next() {
+		var g string
+		var cnt int
+		if err := gRows.Scan(&g, &cnt); err != nil {
+			gRows.Close()
+			internalError(w, r, err)
+			return
 		}
-		gRows.Close()
+		if g != "female" {
+			g = "male"
+		}
+		genderMap[g] += cnt
+	}
+	gRows.Close()
+	if err := gRows.Err(); err != nil {
+		internalError(w, r, err)
+		return
 	}
 
-	ageGroups := map[string]int{"under_25": 0, "25_34": 0, "35_44": 0, "45_plus": 0}
-	aRows, err := s.DB.Query(`
-		SELECT EXTRACT(YEAR FROM age(CURRENT_DATE, ep.birth_date))::int
-		FROM employee_profiles ep
-		JOIN employee_snapshots es ON es.company_id = ep.company_id AND es.employee_external_id = ep.employee_external_id AND es.period_id IS NULL AND es.is_active = true
-		WHERE ep.company_id = $1 AND ep.birth_date IS NOT NULL`, cid)
-	if err == nil {
-		for aRows.Next() {
-			var age int
-			if err := aRows.Scan(&age); err == nil {
-				switch {
-				case age < 25:
-					ageGroups["under_25"]++
-				case age <= 34:
-					ageGroups["25_34"]++
-				case age <= 44:
-					ageGroups["35_44"]++
-				default:
-					ageGroups["45_plus"]++
-				}
-			}
-		}
-		aRows.Close()
+	var under25, from25, from35, from45 int
+	if err := scanOptional(s.DB.QueryRow(`
+		SELECT COUNT(*) FILTER (WHERE age < 25), COUNT(*) FILTER (WHERE age BETWEEN 25 AND 34),
+		       COUNT(*) FILTER (WHERE age BETWEEN 35 AND 44), COUNT(*) FILTER (WHERE age >= 45)
+		FROM (SELECT EXTRACT(YEAR FROM age(CURRENT_DATE, ep.birth_date))::int AS age
+		      FROM employee_profiles ep
+		      JOIN employee_snapshots es ON es.company_id = ep.company_id AND es.employee_external_id = ep.employee_external_id AND es.period_id IS NULL AND es.is_active = true
+		      WHERE ep.company_id = $1 AND ep.birth_date IS NOT NULL) ages`, cid), &under25, &from25, &from35, &from45); err != nil {
+		internalError(w, r, err)
+		return
 	}
+	ageGroups := map[string]int{"under_25": under25, "25_34": from25, "35_44": from35, "45_plus": from45}
 
 	// 4. Turnover 6 months
 	type monthTurnover struct {
@@ -410,48 +439,65 @@ func (s *Server) HandleDashboardMetrics(w http.ResponseWriter, r *http.Request) 
 	}
 	turnoverMonths := []monthTurnover{}
 	mRows, err := s.DB.Query(`
-		SELECT to_char(m, 'YYYY-MM'),
-		       (SELECT COUNT(*) FROM employee_snapshots e WHERE e.company_id = $1 AND e.period_id IS NULL AND date_trunc('month', e.join_date) = m),
-		       (SELECT COUNT(*) FROM offboardings o WHERE o.company_id = $1 AND o.status = 'completed' AND date_trunc('month', o.last_working_date) = m)
+		SELECT to_char(m, 'YYYY-MM'), COALESCE(j.n, 0), COALESCE(l.n, 0)
 		FROM generate_series(date_trunc('month', CURRENT_DATE - INTERVAL '5 months'), date_trunc('month', CURRENT_DATE), INTERVAL '1 month') m
+		LEFT JOIN (SELECT date_trunc('month', join_date) AS mm, COUNT(*) AS n FROM employee_snapshots
+		           WHERE company_id = $1 AND period_id IS NULL GROUP BY 1) j ON j.mm = m
+		LEFT JOIN (SELECT date_trunc('month', last_working_date) AS mm, COUNT(*) AS n FROM offboardings
+		           WHERE company_id = $1 AND status = 'completed' GROUP BY 1) l ON l.mm = m
 		ORDER BY m ASC`, cid)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
 	totalLeft := 0
-	if err == nil {
-		for mRows.Next() {
-			var m string
-			var j, l int
-			if err := mRows.Scan(&m, &j, &l); err == nil {
-				turnoverMonths = append(turnoverMonths, monthTurnover{Month: m, Joined: j, Left: l})
-				totalLeft += l
-			}
+	for mRows.Next() {
+		var m string
+		var j, l int
+		if err := mRows.Scan(&m, &j, &l); err != nil {
+			mRows.Close()
+			internalError(w, r, err)
+			return
 		}
-		mRows.Close()
+		turnoverMonths = append(turnoverMonths, monthTurnover{Month: m, Joined: j, Left: l})
+		totalLeft += l
+	}
+	mRows.Close()
+	if err := mRows.Err(); err != nil {
+		internalError(w, r, err)
+		return
 	}
 	turnoverRate := float64(totalLeft) / float64(totalEmployees) * 100
 
 	// 5. Contracts expiring <= 30 and <= 90 days
 	var exp30, exp90 int
-	_ = s.DB.QueryRow(`
+	if err := scanOptional(s.DB.QueryRow(`
 		SELECT COUNT(*) FILTER (WHERE end_date <= CURRENT_DATE + 30),
 		       COUNT(*) FILTER (WHERE end_date <= CURRENT_DATE + 90)
 		FROM employment_contracts
-		WHERE company_id = $1 AND end_date >= CURRENT_DATE`, cid).Scan(&exp30, &exp90)
+		WHERE company_id = $1 AND end_date >= CURRENT_DATE`, cid), &exp30, &exp90); err != nil {
+		internalError(w, r, err)
+		return
+	}
 
 	// 6. Labor Cost from recent period
 	var latestPeriodName string
 	var grossTotal, bpjsEmployerTotal, netTotal int64
-	_ = s.DB.QueryRow(`
+	if err := scanOptional(s.DB.QueryRow(`
 		SELECT pp.name, COALESCE(SUM(pi.gross_income), 0), COALESCE(SUM(pi.bpjs_employer), 0), COALESCE(SUM(pi.net_income), 0)
 		FROM payroll_periods pp
 		LEFT JOIN payroll_runs pr ON pr.period_id = pp.id
 		LEFT JOIN payroll_items pi ON pi.run_id = pr.id
 		WHERE pp.company_id = $1
 		GROUP BY pp.id, pp.name, pp.year, pp.month
-		ORDER BY pp.year DESC, pp.month DESC LIMIT 1`, cid).Scan(&latestPeriodName, &grossTotal, &bpjsEmployerTotal, &netTotal)
+		ORDER BY pp.year DESC, pp.month DESC LIMIT 1`, cid), &latestPeriodName, &grossTotal, &bpjsEmployerTotal, &netTotal); err != nil {
+		internalError(w, r, err)
+		return
+	}
 
 	// YTD totals follow the latest run of each period up to the current month.
 	var ytdGross, ytdTax, ytdBPJS, avgNet int64
-	_ = s.DB.QueryRow(`
+	if err := scanOptional(s.DB.QueryRow(`
 		WITH latest AS (
 		    SELECT DISTINCT ON (pp.id) pp.id AS period_id, pr.id AS run_id, pp.month
 		    FROM payroll_periods pp JOIN payroll_runs pr ON pr.period_id = pp.id
@@ -463,7 +509,10 @@ func (s *Server) HandleDashboardMetrics(w http.ResponseWriter, r *http.Request) 
 		       COALESCE(SUM(pi.pph21_amount), 0)::bigint,
 		       COALESCE(SUM(pi.bpjs_employee + pi.bpjs_employer), 0)::bigint,
 		       COALESCE(AVG(pi.net_income) FILTER (WHERE l.month = (SELECT MAX(month) FROM latest)), 0)::bigint
-		FROM latest l JOIN payroll_items pi ON pi.run_id = l.run_id`, cid).Scan(&ytdGross, &ytdTax, &ytdBPJS, &avgNet)
+		FROM latest l JOIN payroll_items pi ON pi.run_id = l.run_id`, cid), &ytdGross, &ytdTax, &ytdBPJS, &avgNet); err != nil {
+		internalError(w, r, err)
+		return
+	}
 
 	var attSum float64
 	var attDays int
@@ -480,9 +529,18 @@ func (s *Server) HandleDashboardMetrics(w http.ResponseWriter, r *http.Request) 
 
 	// 7. Recruitment pipeline summary
 	var openPostings, activeCandidates, upcomingInterviews int
-	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM job_postings WHERE company_id = $1 AND status = 'published'`, cid).Scan(&openPostings)
-	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM candidates WHERE company_id = $1`, cid).Scan(&activeCandidates)
-	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM interviews WHERE company_id = $1 AND status = 'scheduled'`, cid).Scan(&upcomingInterviews)
+	if err := scanOptional(s.DB.QueryRow(`SELECT COUNT(*) FROM job_postings WHERE company_id = $1 AND status = 'open'`, cid), &openPostings); err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if err := scanOptional(s.DB.QueryRow(`SELECT COUNT(*) FROM candidates WHERE company_id = $1`, cid), &activeCandidates); err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if err := scanOptional(s.DB.QueryRow(`SELECT COUNT(*) FROM interviews WHERE company_id = $1 AND scheduled_at >= NOW()`, cid), &upcomingInterviews); err != nil {
+		internalError(w, r, err)
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"today_attendance": map[string]any{

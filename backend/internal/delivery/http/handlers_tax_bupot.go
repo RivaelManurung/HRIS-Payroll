@@ -121,28 +121,21 @@ func (s *Server) HandleTax1721A1(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Calculate standard occupational fee (5% capped at 500k/month or 6m/year)
+	rs, err := loadRuleSetsOn(s.DB, time.Date(year, time.Month(maxMonth)+1, 0, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		rulesError(w, r, err)
+		return
+	}
 	monthsCount := maxMonth - minMonth + 1
 	if monthsCount <= 0 {
 		monthsCount = 12
 	}
-	maxOccFee := int64(monthsCount) * 500000
-	occFee := int64(float64(sumGross) * 0.05)
-	if occFee > maxOccFee {
-		occFee = maxOccFee
-	}
-	sumOccFee = occFee
+	sumOccFee = rs.Occupational.Deduction(sumGross, monthsCount)
 
 	totalDeductions := sumOccFee + sumPension
 	netIncome := sumGross - totalDeductions
 	if netIncome < 0 {
 		netIncome = 0
-	}
-
-	rs, err := loadRuleSetsOn(s.DB, time.Date(year, time.Month(maxMonth)+1, 0, 0, 0, 0, 0, time.UTC))
-	if err != nil {
-		rulesError(w, r, err)
-		return
 	}
 	ptkpVal, ok := rs.PTKP[ptkpStatus]
 	if !ok || ptkpVal <= 0 {
@@ -238,6 +231,15 @@ func (s *Server) HandleTaxBPA1(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Parameter employee_id dan period wajib diisi")
 		return
 	}
+	taxYear := today().Year()
+	if v := r.URL.Query().Get("year"); v != "" {
+		y, err := strconv.Atoi(v)
+		if err != nil || y < 2000 || y > 2100 {
+			writeError(w, http.StatusBadRequest, "Tahun pajak tidak valid")
+			return
+		}
+		taxYear = y
+	}
 
 	comp, err := s.loadCompany(claims.CompanyID)
 	if err != nil {
@@ -259,8 +261,9 @@ func (s *Server) HandleTaxBPA1(w http.ResponseWriter, r *http.Request) {
 		JOIN payroll_runs pr ON pr.id = pi.run_id
 		JOIN payroll_periods pp ON pp.id = pr.period_id
 		LEFT JOIN employee_profiles ep ON ep.company_id = pp.company_id AND ep.employee_external_id = es.employee_external_id
-		WHERE pp.company_id = $1 AND (pp.id::text = $2 OR (pp.month::text = $2 AND pp.year = 2026)) AND es.employee_external_id = $3`,
-		claims.CompanyID, periodID, empID).Scan(&empName, &jobTitle, &ptkpStatus, &empNPWP, &nikEnc, &month, &year, &snapJSON)
+		WHERE pp.company_id = $1 AND (pp.id::text = $2 OR (pp.month::text = $2 AND pp.year = $4)) AND es.employee_external_id = $3
+		ORDER BY pr.run_at DESC LIMIT 1`,
+		claims.CompanyID, periodID, empID, taxYear).Scan(&empName, &jobTitle, &ptkpStatus, &empNPWP, &nikEnc, &month, &year, &snapJSON)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Data payroll tidak ditemukan untuk periode ini")
 		return
@@ -293,7 +296,7 @@ func (s *Server) HandleTaxBPA1(w http.ResponseWriter, r *http.Request) {
 		TaxAmount:      cr.TaxResult.TaxAmount,
 		SignerName:     comp.LegalName,
 		SignedCity:     comp.City,
-		SignedDate:     time.Now().Format("02-01-2006"),
+		SignedDate:     today().Format("02-01-2006"),
 	}
 
 	pdfBytes, err := pdf.GenerateFormBPA1(data)

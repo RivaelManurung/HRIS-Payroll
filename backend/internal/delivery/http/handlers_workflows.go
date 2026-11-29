@@ -77,13 +77,15 @@ func plainSteps(in []approvalStep) []recruitment.Step {
 	return out
 }
 
-func recordSubmitter(db execer, kind, recordID string) string {
+func recordSubmitter(db execer, kind, recordID string) (string, error) {
 	table := map[string]string{"requisition": "requisitions", "offer": "offers"}[kind]
 	var id sql.NullString
 	if table != "" {
-		_ = db.QueryRow(`SELECT created_by::text FROM `+table+` WHERE id = $1::uuid`, recordID).Scan(&id)
+		if err := scanOptional(db.QueryRow(`SELECT created_by::text FROM `+table+` WHERE id = $1::uuid`, recordID), &id); err != nil {
+			return "", err
+		}
 	}
-	return id.String
+	return id.String, nil
 }
 
 func (s *Server) HandleGetApproval(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +98,12 @@ func (s *Server) HandleGetApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	pr := principalFrom(r.Context())
 	cur := recruitment.CurrentStep(plainSteps(steps))
-	canDecide := cur != nil && recruitment.CanDecideStep(*cur, pr.UserID, pr.RoleID, recordSubmitter(s.DB, kind, id))
+	submitter, err := recordSubmitter(s.DB, kind, id)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	canDecide := cur != nil && recruitment.CanDecideStep(*cur, pr.UserID, pr.RoleID, submitter)
 	items := make([]map[string]interface{}, 0, len(steps))
 	for _, a := range steps {
 		items = append(items, map[string]interface{}{"position": a.Position, "label": a.Label, "status": a.Status, "note": a.Note, "decided_by": a.DecidedBy, "decided_at": a.DecidedAt})
@@ -153,7 +160,12 @@ func (s *Server) HandleDecideApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pr := principalFrom(r.Context())
-	if !recruitment.CanDecideStep(*cur, pr.UserID, pr.RoleID, recordSubmitter(tx, kind, id)) {
+	submitter, err := recordSubmitter(tx, kind, id)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if !recruitment.CanDecideStep(*cur, pr.UserID, pr.RoleID, submitter) {
 		writeError(w, http.StatusForbidden, "Anda bukan penyetuju pada tahap ini")
 		return
 	}
@@ -252,11 +264,15 @@ func (s *Server) validateWorkflow(c string, in *workflowIn, creating bool) strin
 			return "Setiap tahap wajib memiliki nama"
 		}
 		var ok bool
+		var qerr error
 		switch st.ApproverType {
 		case "role":
-			_ = s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM roles WHERE id = $1::uuid)`, st.RoleID).Scan(&ok)
+			qerr = scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM roles WHERE id = $1::uuid)`, st.RoleID), &ok)
 		case "user":
-			_ = s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM users WHERE id = $1::uuid AND company_id = $2 AND is_active)`, st.UserID, c).Scan(&ok)
+			qerr = scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM users WHERE id = $1::uuid AND company_id = $2 AND is_active)`, st.UserID, c), &ok)
+		}
+		if qerr != nil {
+			return internalErrorMessage
 		}
 		if !ok {
 			return "Penyetuju pada tahap " + st.Label + " tidak valid"
@@ -372,6 +388,11 @@ func (s *Server) HandleGetOffer(w http.ResponseWriter, r *http.Request) {
 	pr := principalFrom(r.Context())
 	cur := recruitment.CurrentStep(plainSteps(steps))
 	out["steps"] = items
-	out["can_decide"] = cur != nil && recruitment.CanDecideStep(*cur, pr.UserID, pr.RoleID, recordSubmitter(s.DB, "offer", chi.URLParam(r, "id")))
+	submitter, err := recordSubmitter(s.DB, "offer", chi.URLParam(r, "id"))
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+	out["can_decide"] = cur != nil && recruitment.CanDecideStep(*cur, pr.UserID, pr.RoleID, submitter)
 	writeJSON(w, http.StatusOK, out)
 }

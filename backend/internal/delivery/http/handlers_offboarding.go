@@ -47,7 +47,12 @@ func (s *Server) HandleListOffboardings(w http.ResponseWriter, r *http.Request) 
 		query += ` AND o.status = $2`
 		args = append(args, st)
 	}
-	rows, err := s.DB.Query(query+` ORDER BY o.last_working_date DESC LIMIT 200`, args...)
+	page := pageOf(r, 200)
+	if !s.setTotal(w, r, page, query, args) {
+		return
+	}
+	paged, pagedArgs := page.withPage(query, `o.last_working_date DESC`, args)
+	rows, err := s.DB.Query(paged, pagedArgs...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal memuat offboarding")
 		return
@@ -93,24 +98,39 @@ func (s *Server) HandleGetOffboarding(w http.ResponseWriter, r *http.Request) {
 
 	cfg := s.loadSettings(claims.CompanyID)
 	var base int64
-	_ = s.DB.QueryRow(`SELECT base_salary FROM salary_structures WHERE company_id = $1 AND employee_external_id = $2 ORDER BY effective_start_date DESC LIMIT 1`,
-		claims.CompanyID, v.EmployeeID).Scan(&base)
+	if err := scanOptional(s.DB.QueryRow(`SELECT base_salary FROM salary_structures WHERE company_id = $1 AND employee_external_id = $2 ORDER BY effective_start_date DESC LIMIT 1`,
+		claims.CompanyID, v.EmployeeID), &base); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	var days float64
-	_ = s.DB.QueryRow(`SELECT COALESCE(SUM(amount), 0)::float8 FROM leave_balance_ledgers l JOIN leave_types lt ON lt.id = l.leave_type_id
-		WHERE l.company_id = $1 AND l.employee_external_id = $2 AND lt.is_paid`, claims.CompanyID, v.EmployeeID).Scan(&days)
+	if err := scanOptional(s.DB.QueryRow(`SELECT COALESCE(SUM(amount), 0)::float8 FROM leave_balance_ledgers l JOIN leave_types lt ON lt.id = l.leave_type_id
+		WHERE l.company_id = $1 AND l.employee_external_id = $2 AND lt.is_paid`, claims.CompanyID, v.EmployeeID), &days); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	var loanLeft int64
-	_ = s.DB.QueryRow(`SELECT COALESCE(SUM(l.principal - COALESCE((SELECT SUM(g.amount) FROM loan_ledger g
+	if err := scanOptional(s.DB.QueryRow(`SELECT COALESCE(SUM(l.principal - COALESCE((SELECT SUM(g.amount) FROM loan_ledger g
 		WHERE g.loan_id = l.id AND g.kind IN ('payment', 'prepayment') AND g.component = 'principal'), 0)), 0)
-		FROM loans l WHERE l.company_id = $1 AND l.employee_external_id = $2 AND l.status = 'active'`, claims.CompanyID, v.EmployeeID).Scan(&loanLeft)
+		FROM loans l WHERE l.company_id = $1 AND l.employee_external_id = $2 AND l.status = 'active'`, claims.CompanyID, v.EmployeeID), &loanLeft); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	var joinDate time.Time
-	_ = s.DB.QueryRow(`SELECT join_date FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL`,
-		claims.CompanyID, v.EmployeeID).Scan(&joinDate)
+	if err := scanOptional(s.DB.QueryRow(`SELECT join_date FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL`,
+		claims.CompanyID, v.EmployeeID), &joinDate); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	lastDayTime, _ := time.Parse("2006-01-02", v.LastDay)
 	severance := offboarding.CalculateSeverance(base, joinDate, lastDayTime, v.Kind, days, int(num(cfg, "payroll.unpaid_leave_divisor")))
 
 	var pending int
-	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM employee_requests WHERE company_id = $1 AND employee_external_id = $2 AND status = 'pending'`,
-		claims.CompanyID, v.EmployeeID).Scan(&pending)
+	if err := scanOptional(s.DB.QueryRow(`SELECT COUNT(*) FROM employee_requests WHERE company_id = $1 AND employee_external_id = $2 AND status = 'pending'`,
+		claims.CompanyID, v.EmployeeID), &pending); err != nil {
+		internalError(w, r, err)
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"offboarding": v, "tasks": tasks,
@@ -150,8 +170,11 @@ func (s *Server) HandleCreateOffboarding(w http.ResponseWriter, r *http.Request)
 	}
 	defer tx.Rollback()
 	var ok bool
-	_ = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL AND is_active)`,
-		claims.CompanyID, in.EmployeeID).Scan(&ok)
+	if err := scanOptional(tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM employee_snapshots WHERE company_id = $1 AND employee_external_id = $2 AND period_id IS NULL AND is_active)`,
+		claims.CompanyID, in.EmployeeID), &ok); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusBadRequest, "Karyawan aktif tidak ditemukan")
 		return
@@ -251,15 +274,27 @@ func (s *Server) HandleCompleteOffboarding(w http.ResponseWriter, r *http.Reques
 	}
 
 	var openTasks, loansLeft int
-	_ = tx.QueryRow(`SELECT COUNT(*) FROM offboarding_tasks WHERE offboarding_id = $1::uuid AND NOT done`, id).Scan(&openTasks)
-	_ = tx.QueryRow(`SELECT COUNT(*) FROM loans l WHERE l.company_id = $1 AND l.employee_external_id = $2 AND l.status = 'active'`, claims.CompanyID, ext).Scan(&loansLeft)
+	if err := scanOptional(tx.QueryRow(`SELECT COUNT(*) FROM offboarding_tasks WHERE offboarding_id = $1::uuid AND NOT done`, id), &openTasks); err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if err := scanOptional(tx.QueryRow(`SELECT COUNT(*) FROM loans l WHERE l.company_id = $1 AND l.employee_external_id = $2 AND l.status = 'active'`, claims.CompanyID, ext), &loansLeft); err != nil {
+		internalError(w, r, err)
+		return
+	}
 
 	var userID sql.NullString
 	var isAdminAccount bool
-	_ = tx.QueryRow(`SELECT u.id::text, r.name = 'Super Admin' FROM users u JOIN roles r ON r.id = u.role_id
-		WHERE u.company_id = $1 AND u.employee_external_id = $2 AND u.is_active FOR UPDATE OF u`, claims.CompanyID, ext).Scan(&userID, &isAdminAccount)
+	if err := scanOptional(tx.QueryRow(`SELECT u.id::text, r.name = 'Super Admin' FROM users u JOIN roles r ON r.id = u.role_id
+		WHERE u.company_id = $1 AND u.employee_external_id = $2 AND u.is_active FOR UPDATE OF u`, claims.CompanyID, ext), &userID, &isAdminAccount); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	var admins int
-	_ = tx.QueryRow(`SELECT COUNT(*) FROM users u JOIN roles r ON r.id = u.role_id WHERE r.name = 'Super Admin' AND u.is_active`).Scan(&admins)
+	if err := scanOptional(tx.QueryRow(`SELECT COUNT(*) FROM users u JOIN roles r ON r.id = u.role_id WHERE r.name = 'Super Admin' AND u.is_active`), &admins); err != nil {
+		internalError(w, r, err)
+		return
+	}
 
 	if err := offboarding.CanComplete(openTasks, loansLeft, isAdminAccount, admins); err != nil {
 		writeError(w, http.StatusConflict, err.Error())
@@ -285,7 +320,10 @@ func (s *Server) HandleCompleteOffboarding(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	var orphans int
-	_ = tx.QueryRow(`SELECT COUNT(*) FROM supervisor_mappings WHERE company_id = $1 AND supervisor_external_id = $2`, claims.CompanyID, ext).Scan(&orphans)
+	if err := scanOptional(tx.QueryRow(`SELECT COUNT(*) FROM supervisor_mappings WHERE company_id = $1 AND supervisor_external_id = $2`, claims.CompanyID, ext), &orphans); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal menyelesaikan offboarding")
 		return

@@ -17,26 +17,8 @@ const (
 	UserContextKey contextKey = "authUser"
 )
 
-// AuthMiddleware validates JWT Bearer token and sets User claims in request context
-func AuthMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authHeader := r.Header.Get("Authorization")
-		if authHeader == "" || !strings.HasPrefix(authHeader, "Bearer ") {
-			writeError(w, http.StatusUnauthorized, "Tidak diizinkan: header otorisasi tidak ada atau salah format")
-			return
-		}
-
-		tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
-		claims, err := auth.ValidateToken(tokenStr)
-		if err != nil {
-			writeError(w, http.StatusUnauthorized, "Sesi tidak valid atau sudah kedaluwarsa. Silakan masuk kembali.")
-			return
-		}
-
-		noteUser(r, claims.UserID)
-		ctx := context.WithValue(r.Context(), UserContextKey, claims)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
+func contextWithClaims(r *http.Request, claims *auth.Claims) context.Context {
+	return context.WithValue(r.Context(), UserContextKey, claims)
 }
 
 // RequireRole checks whether the authenticated user has one of the allowed roles
