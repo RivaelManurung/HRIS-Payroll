@@ -73,14 +73,82 @@ function Section({ title, rows, total }: { title: string; rows: Row[]; total?: R
   );
 }
 
+function PrintRow({ label, value, bold }: { label: string; value: number; bold?: boolean }) {
+  return (
+    <tr className={bold ? "border-t border-black font-semibold" : "border-b border-neutral-300"}>
+      <td className="py-1 pr-4">{label}</td>
+      <td className="py-1 text-right tabular-nums">{formatRupiah(value)}</td>
+    </tr>
+  );
+}
+
+function PrintSlip({ data, company }: { data: Detail; company: string }) {
+  const c = data.calculation;
+  const b = c.bpjs_result ?? {};
+  const t = c.tax_result;
+  const earnings: Array<[string, number]> = [
+    ["Gaji pokok", c.base_salary], ["Tunjangan tetap", c.fixed_allowances_total], ["Tunjangan variabel", c.variable_allowances_total],
+    ["Lembur", c.overtime_amount], ["Bonus dan THR", c.bonus_amount], ["Bonus KPI", c.kpi_bonus_amount],
+  ];
+  const deductions: Array<[string, number]> = [
+    ["JHT", b.jht_employee ?? 0], ["JP", b.jp_employee ?? 0], ["BPJS Kesehatan", b.kesehatan_employee ?? 0],
+    [(t?.tax_amount ?? 0) < 0 ? "Kelebihan potong PPh 21 (dikembalikan)" : "PPh 21", t?.tax_amount ?? 0], ["Cicilan pinjaman", c.loan_deduction], ["Cuti tidak berbayar", c.unpaid_leave_deduction], ["Potongan lain", c.other_deductions],
+  ];
+  return (
+    <div className="hidden print:block text-[11pt] leading-snug text-black">
+      <div className="border-b-2 border-black pb-2">
+        <p className="text-lg font-bold uppercase tracking-wide">{company}</p>
+        <p className="text-sm">Slip Gaji Karyawan</p>
+      </div>
+      <table className="mt-4 w-full text-sm">
+        <tbody>
+          <tr><td className="w-32 py-0.5">Nama</td><td>: {data.name}</td><td className="w-32">Periode</td><td>: {data.period}</td></tr>
+          <tr><td className="py-0.5">ID Karyawan</td><td>: {data.employee_external_id}</td><td>Departemen</td><td>: {data.department || "-"}</td></tr>
+          <tr><td className="py-0.5">Jabatan</td><td>: {data.job_title || "-"}</td><td>Status</td><td>: {STATUS_LABEL[data.period_status] ?? data.period_status}</td></tr>
+        </tbody>
+      </table>
+      <div className="mt-5 grid grid-cols-2 gap-8 text-sm">
+        <div>
+          <p className="mb-1 border-b border-black pb-1 font-semibold uppercase">Penghasilan</p>
+          <table className="w-full"><tbody>
+            {earnings.map(([l, v]) => <PrintRow key={l} label={l} value={v} />)}
+            <PrintRow label="Penghasilan bruto" value={c.gross_income} bold />
+          </tbody></table>
+        </div>
+        <div>
+          <p className="mb-1 border-b border-black pb-1 font-semibold uppercase">Potongan</p>
+          <table className="w-full"><tbody>
+            {deductions.map(([l, v]) => <PrintRow key={l} label={l} value={v} />)}
+            <PrintRow label="Total potongan" value={c.total_employee_deductions} bold />
+          </tbody></table>
+        </div>
+      </div>
+      <div className="mt-5 flex items-center justify-between border-y-2 border-black py-2 text-base font-bold">
+        <span>GAJI BERSIH (TAKE HOME PAY)</span>
+        <span className="tabular-nums">{formatRupiah(c.net_income)}</span>
+      </div>
+      <div className="mt-10 grid grid-cols-2 text-center text-sm">
+        <div><p>Diterima oleh,</p><p className="mt-14 border-t border-black pt-1">{data.name}</p></div>
+        <div><p>Disetujui oleh,</p><p className="mt-14 border-t border-black pt-1">Bagian HRD / Keuangan</p></div>
+      </div>
+      <p className="mt-8 text-xs text-neutral-600">Dokumen ini bersifat rahasia dan dicetak dari sistem payroll pada {new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}.</p>
+    </div>
+  );
+}
+
 export default function PayrollItemDetailPage() {
   const { period, item } = useParams<{ period: string; item: string }>();
   const [data, setData] = useState<Detail | null>(null);
   const [missing, setMissing] = useState(false);
+  const [company, setCompany] = useState("");
 
   useEffect(() => {
     apiFetch<Detail>(`/api/admin/payroll/periods/${period}/items/${item}`).then(setData).catch(() => setMissing(true));
   }, [period, item]);
+
+  useEffect(() => {
+    apiFetch<{ name: string }>("/api/company").then((r) => setCompany(r?.name ?? "")).catch(() => undefined);
+  }, []);
 
   if (missing) return <p className="text-sm text-muted-foreground">Rincian gaji tidak ditemukan.</p>;
   if (!data) return <p className="text-sm text-muted-foreground">Memuat...</p>;
@@ -90,7 +158,9 @@ export default function PayrollItemDetailPage() {
   const t = c.tax_result;
 
   return (
-    <div className="w-full space-y-4">
+    <>
+    <PrintSlip data={data} company={company} />
+    <div className="w-full space-y-4 print:hidden">
       <section className="rounded-xl border border-border bg-gradient-to-br from-primary/10 via-accent to-card px-6 py-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -130,7 +200,7 @@ export default function PayrollItemDetailPage() {
           ["JHT", b.jht_employee ?? 0],
           ["JP", b.jp_employee ?? 0],
           ["BPJS Kesehatan", b.kesehatan_employee ?? 0],
-          ["PPh 21", t?.tax_amount ?? 0, t ? (t.method === "TER" ? `TER ${t.ter_category ?? ""} ${t.ter_rate ?? ""}%` : "Rekonsiliasi Desember") : undefined],
+          [(t?.tax_amount ?? 0) < 0 ? "Kelebihan potong PPh 21" : "PPh 21", t?.tax_amount ?? 0, t ? (t.method === "TER" ? `TER ${t.ter_category ?? ""} ${t.ter_rate ?? ""}%` : (t.tax_amount < 0 ? "Rekonsiliasi Desember, dikembalikan ke karyawan" : "Rekonsiliasi Desember")) : undefined],
           ["Cicilan pinjaman", c.loan_deduction],
           ["Cuti tidak berbayar", c.unpaid_leave_deduction],
           ["Potongan lain", c.other_deductions],
@@ -173,5 +243,6 @@ export default function PayrollItemDetailPage() {
         ]} />
       </div>
     </div>
+    </>
   );
 }
