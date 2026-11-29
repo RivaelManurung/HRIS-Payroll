@@ -8,7 +8,14 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+
+const TIMEZONES = [
+  { value: "Asia/Jakarta", label: "WIB (Asia/Jakarta)" },
+  { value: "Asia/Makassar", label: "WITA (Asia/Makassar)" },
+  { value: "Asia/Jayapura", label: "WIT (Asia/Jayapura)" },
+];
 
 interface CompanyData {
   id: string;
@@ -21,6 +28,7 @@ interface CompanyData {
   email?: string;
   npwp?: string;
   website?: string;
+  timezone?: string;
 }
 
 export function CompanyTab() {
@@ -35,6 +43,7 @@ export function CompanyTab() {
     email: "",
     npwp: "",
     website: "",
+    timezone: "Asia/Jakarta",
   });
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -57,6 +66,7 @@ export function CompanyTab() {
         email: res.email || "",
         npwp: res.npwp || "",
         website: res.website || "",
+        timezone: res.timezone || "Asia/Jakarta",
       });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Gagal memuat data perusahaan");
@@ -160,6 +170,19 @@ export function CompanyTab() {
                 className="bg-card font-mono"
               />
               <p className="text-[11px] text-muted-foreground">Dipakai pada bukti potong dan SPT Masa.</p>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="c-tz" className="text-xs font-medium text-foreground">
+                Zona waktu
+              </Label>
+              <Select value={form.timezone} disabled={!canManage} onValueChange={(v) => handleChange("timezone", v)}>
+                <SelectTrigger id="c-tz" className="bg-card"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {TIMEZONES.map((z) => <SelectItem key={z.value} value={z.value}>{z.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <p className="text-[11px] text-muted-foreground">Menentukan tanggal kerja, jam absen, dan hari kerja payroll. Perubahan berlaku untuk absen berikutnya.</p>
             </div>
 
             <div className="space-y-1.5">

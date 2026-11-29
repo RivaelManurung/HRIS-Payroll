@@ -76,7 +76,7 @@ func loadAdjustments(q execer, periodID string) (map[string][]payroll.Adjustment
 
 // workdayCalendar answers isWorkday for dates in [from, to] from one settings read and one holidays read.
 func workdayCalendar(q execer, companyID string, cfg map[string]interface{}, from, to time.Time) (func(time.Time) bool, error) {
-	rows, err := q.Query(`SELECT date FROM holidays WHERE date BETWEEN $1 AND $2 AND (company_id IS NULL OR company_id = $3)`, from, to, companyID)
+	rows, err := q.Query(`SELECT date FROM holidays WHERE is_active AND date BETWEEN $1 AND $2 AND (company_id IS NULL OR company_id = $3)`, from, to, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -147,9 +147,10 @@ func unpaidDays(spans []leaveSpan, from, to time.Time, isWorkday func(time.Time)
 	return days
 }
 
-// periodWorkdays lists workdays from the period start to the end or yesterday, whichever is earlier.
-func periodWorkdays(from, to time.Time, isWorkday func(time.Time) bool) []time.Time {
-	last := localDate(time.Now()).AddDate(0, 0, -1)
+// periodWorkdays lists workdays from the period start to the end or yesterday, whichever is earlier; today is the
+// company's business date, so a WITA or WIT company stops at its own yesterday.
+func periodWorkdays(from, to, today time.Time, isWorkday func(time.Time) bool) []time.Time {
+	last := today.AddDate(0, 0, -1)
 	if to.After(last) {
 		to = last
 	}
@@ -254,6 +255,7 @@ type periodWindow struct {
 	CompanyID, PeriodID string
 	Start, End          time.Time
 	Year, Month         int
+	Now                 time.Time // zero means time.Now; the HTTP server passes its clock
 }
 
 // loadPeriodInputs reads everything a calculation needs per employee, once per period.
@@ -279,7 +281,11 @@ func loadPeriodInputs(q execer, w periodWindow, cfg map[string]interface{}, abse
 		in.UnpaidLeave[ext] = unpaidDays(spans, w.Start, w.End, isWorkday)
 	}
 	if absenceEnabled {
-		days := periodWorkdays(w.Start, w.End, isWorkday)
+		now := w.Now
+		if now.IsZero() {
+			now = time.Now()
+		}
+		days := periodWorkdays(w.Start, w.End, businessDate(now, companyZoneOn(q, w.CompanyID)), isWorkday)
 		if in.Absent, err = loadAbsentDays(q, w.CompanyID, w.Start, w.End, days, leaves); err != nil {
 			return in, err
 		}

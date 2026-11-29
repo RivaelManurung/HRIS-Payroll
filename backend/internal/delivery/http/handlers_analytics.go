@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"sistem-payroll/backend/internal/domain/rbac"
@@ -72,7 +71,7 @@ func (s *Server) HandleReport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	company := claims.CompanyID
-	now := localDate(time.Now())
+	now := businessDate(s.now(), s.companyZone(claims.CompanyID))
 	year, err := strconv.Atoi(r.URL.Query().Get("year"))
 	if err != nil || year < 2000 || year > 2100 {
 		year = now.Year()
@@ -257,12 +256,12 @@ func (s *Server) HandleCustomReport(w http.ResponseWriter, r *http.Request) {
 		numeric = []bool{false, false, false, false, false, true}
 		query = `SELECT to_char(a.work_date, 'YYYY-MM-DD'), a.employee_external_id,
 		                COALESCE((SELECT es.name FROM employee_snapshots es WHERE es.company_id = a.company_id AND es.employee_external_id = a.employee_external_id AND es.period_id IS NULL LIMIT 1), a.employee_external_id),
-		                COALESCE(to_char(a.clock_in AT TIME ZONE 'Asia/Jakarta', 'HH24:MI'), '-'),
-		                COALESCE(to_char(a.clock_out AT TIME ZONE 'Asia/Jakarta', 'HH24:MI'), '-'),
+		                COALESCE(to_char(a.clock_in AT TIME ZONE $2, 'HH24:MI'), '-'),
+		                COALESCE(to_char(a.clock_out AT TIME ZONE $2, 'HH24:MI'), '-'),
 		                a.late_minutes::text
 		         FROM attendance_records a
 		         WHERE a.company_id = $1`
-		args = []any{claims.CompanyID}
+		args = []any{claims.CompanyID, s.companyZone(claims.CompanyID).String()}
 		query += ` ORDER BY a.work_date DESC, a.employee_external_id ASC LIMIT 500`
 
 	case "leave":
@@ -329,6 +328,7 @@ func (s *Server) HandleCustomReport(w http.ResponseWriter, r *http.Request) {
 func (s *Server) HandleDashboardMetrics(w http.ResponseWriter, r *http.Request) {
 	claims, _ := r.Context().Value(UserContextKey).(*auth.Claims)
 	cid := claims.CompanyID
+	attendanceToday := businessDate(s.now(), s.companyZone(cid)).Format(dateLayout)
 
 	var totalEmployees int
 	if err := scanOptional(s.DB.QueryRow(`SELECT COUNT(*) FROM employee_snapshots WHERE company_id = $1 AND period_id IS NULL AND is_active = true`, cid), &totalEmployees); err != nil {
@@ -345,7 +345,7 @@ func (s *Server) HandleDashboardMetrics(w http.ResponseWriter, r *http.Request) 
 		SELECT COUNT(*) FILTER (WHERE clock_in IS NOT NULL),
 		       COUNT(*) FILTER (WHERE late_minutes > 0)
 		FROM attendance_records
-		WHERE company_id = $1 AND work_date = CURRENT_DATE`, cid), &presentToday, &lateToday); err != nil {
+		WHERE company_id = $1 AND work_date = $2::date`, cid, attendanceToday), &presentToday, &lateToday); err != nil {
 		internalError(w, r, err)
 		return
 	}
@@ -363,9 +363,9 @@ func (s *Server) HandleDashboardMetrics(w http.ResponseWriter, r *http.Request) 
 	dRows, err := s.DB.Query(`
 		SELECT to_char(d.day, 'YYYY-MM-DD'),
 		       COUNT(a.id) FILTER (WHERE a.clock_in IS NOT NULL) as present
-		FROM generate_series(CURRENT_DATE - INTERVAL '13 days', CURRENT_DATE, INTERVAL '1 day') as d(day)
+		FROM generate_series($2::date - 13, $2::date, INTERVAL '1 day') as d(day)
 		LEFT JOIN attendance_records a ON a.company_id = $1 AND a.work_date = d.day::date
-		GROUP BY d.day ORDER BY d.day ASC`, cid)
+		GROUP BY d.day ORDER BY d.day ASC`, cid, attendanceToday)
 	if err != nil {
 		internalError(w, r, err)
 		return

@@ -23,32 +23,37 @@ func lastWeekday(e *env) string {
 
 func TestSelfServiceClocking(t *testing.T) {
 	e := newEnv(t)
-	e.db.Exec(`DELETE FROM attendance_records WHERE employee_external_id IN ('EMP-001', 'EMP-002')`)
+	e.resetAttendance(t)
+	wed := guardWednesday
 
+	e.at("Asia/Jakarta", wed, 8, 0)
 	if code, _ := e.call(employee, "POST", "/api/portal/attendance/clock-out", nil); code != http.StatusConflict {
 		t.Errorf("out before in: want 409 got %d", code)
 	}
 	if code, _ := e.call(employee, "POST", "/api/portal/attendance/clock-in", nil); code != http.StatusCreated {
 		t.Fatalf("clock in: %d", code)
 	}
+	e.at("Asia/Jakarta", wed, 9, 0)
 	if code, _ := e.call(employee, "POST", "/api/portal/attendance/clock-in", nil); code != http.StatusConflict {
 		t.Errorf("second clock in: want 409 got %d", code)
 	}
+	e.at("Asia/Jakarta", wed, 17, 0)
 	if code, _ := e.call(employee, "POST", "/api/portal/attendance/clock-out", nil); code != http.StatusOK {
 		t.Errorf("clock out: want 200 got %d", code)
 	}
+	e.at("Asia/Jakarta", wed, 18, 0)
 	if code, _ := e.call(employee, "POST", "/api/portal/attendance/clock-out", nil); code != http.StatusConflict {
 		t.Errorf("second clock out: want 409 got %d", code)
 	}
 	if code, _ := e.call(employee, "POST", "/api/portal/attendance/clock-lunch", nil); code != http.StatusNotFound {
 		t.Errorf("unknown action: want 404 got %d", code)
 	}
-	_, mine := e.call(employee, "GET", "/api/portal/attendance", nil)
+	_, mine := e.call(employee, "GET", "/api/portal/attendance?month="+wed.Format("2006-01"), nil)
 	if mine["today"] == nil || len(mine["records"].([]interface{})) != 1 {
 		t.Errorf("my attendance: %v", mine)
 	}
 	// Someone else's records are never part of the response.
-	_, other := e.call(otherEmp, "GET", "/api/portal/attendance", nil)
+	_, other := e.call(otherEmp, "GET", "/api/portal/attendance?month="+wed.Format("2006-01"), nil)
 	if len(other["records"].([]interface{})) != 0 {
 		t.Errorf("another employee must not see them: %v", other)
 	}
@@ -121,7 +126,7 @@ func TestAttendanceAdminRules(t *testing.T) {
 		e.db.Exec(`DELETE FROM shift_assignments WHERE shift_id IN (SELECT id FROM shifts WHERE name LIKE 'N-%')`)
 		e.db.Exec(`DELETE FROM shifts WHERE name LIKE 'N-%'`)
 		for i, b := range []map[string]interface{}{
-			{"name": "N-Bad", "start": "18:00", "end": "09:00"}, {"name": "", "start": "09:00", "end": "18:00"}, {"name": "N-Bad2", "start": "9am", "end": "18:00"},
+			{"name": "N-Bad", "start": "09:00", "end": "09:00"}, {"name": "", "start": "09:00", "end": "18:00"}, {"name": "N-Bad2", "start": "9am", "end": "18:00"},
 		} {
 			if code, _ := e.call(hr, "POST", "/api/admin/shifts", b); code != http.StatusBadRequest {
 				t.Errorf("bad shift %d: want 400 got %d", i, code)

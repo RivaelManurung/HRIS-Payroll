@@ -79,7 +79,7 @@ func TestDashboardFailsInsteadOfShowingZeros(t *testing.T) {
 	if code, _ := e.call(hr, "GET", "/api/admin/dashboard/metrics", nil); code != http.StatusOK {
 		t.Fatalf("baseline: want 200 got %d", code)
 	}
-	for _, f := range []string{"FROM job_postings", "FROM employment_contracts", "FROM attendance_records\n\t\tWHERE company_id = $1 AND work_date = CURRENT_DATE"} {
+	for _, f := range []string{"FROM job_postings", "FROM employment_contracts", "FROM attendance_records\n\t\tWHERE company_id = $1 AND work_date = $2::date"} {
 		*fragment = f
 		if code, _ := e.call(hr, "GET", "/api/admin/dashboard/metrics", nil); code != http.StatusInternalServerError {
 			t.Errorf("a failing read of %q must fail the dashboard, got %d", f, code)

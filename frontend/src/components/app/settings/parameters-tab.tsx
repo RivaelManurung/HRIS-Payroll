@@ -10,17 +10,19 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MoneyInput } from "@/components/ui/money-input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 interface Definition {
   key: string;
   label: string;
   group: string;
-  type: "int" | "bool" | "decimal" | "money" | "text";
+  type: "int" | "bool" | "decimal" | "money" | "text" | "enum";
   unit?: string;
   default: number | boolean | string;
   min: number;
   max: number;
   help?: string;
+  options?: Array<{ value: string; label: string }>;
 }
 
 type Values = Record<string, number | boolean | string>;
@@ -30,7 +32,7 @@ interface Response {
   values: Values;
 }
 
-const GROUP_ORDER = ["Payroll", "BPJS", "Pajak", "Lembur", "THR", "Pinjaman", "Kontrak", "Hubungan industrial"];
+const GROUP_ORDER = ["Payroll", "BPJS", "Pajak", "Lembur", "Kehadiran", "THR", "Pinjaman", "Kontrak", "Hubungan industrial"];
 
 export function ParametersTab() {
   const canEdit = can(getAuthUser(), P.settingsManage);
@@ -103,6 +105,11 @@ export function ParametersTab() {
             max={d.max}
             className="bg-card"
           />
+        ) : d.type === "enum" ? (
+          <Select value={typeof value === "string" ? value : ""} disabled={!canEdit} onValueChange={(v) => setValue(d.key, v)}>
+            <SelectTrigger id={d.key} className="bg-card"><SelectValue /></SelectTrigger>
+            <SelectContent>{d.options?.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent>
+          </Select>
         ) : d.type === "text" ? (
           <Input
             id={d.key}

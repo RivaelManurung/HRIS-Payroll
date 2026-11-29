@@ -87,3 +87,25 @@ func TestResolveFallsBackToDefault(t *testing.T) {
 		t.Errorf("unexpected %v", v)
 	}
 }
+
+func TestAttendanceGuardSettings(t *testing.T) {
+	cfg := Resolve(map[string]any{})
+	if cfg["attendance.holiday_clock_policy"] != "reject_unless_overtime_approved" || cfg["attendance.clock_in_window_before_min"] != 120 ||
+		cfg["attendance.clock_out_window_after_min"] != 360 || cfg["attendance.min_work_minutes"] != 30 || cfg["attendance.late_grace_min"] != 10 {
+		t.Errorf("defaults: %v", cfg)
+	}
+	if v, err := Validate("attendance.holiday_clock_policy", "allow"); err != nil || v != "allow" {
+		t.Errorf("allow: %v %v", v, err)
+	}
+	for _, bad := range []any{"maybe", "", 3, true} {
+		if _, err := Validate("attendance.holiday_clock_policy", bad); err == nil {
+			t.Errorf("%v must be refused", bad)
+		}
+	}
+	if _, err := Validate("attendance.clock_in_window_before_min", 721); err == nil {
+		t.Error("window beyond 12 hours must be refused")
+	}
+	if got := Resolve(map[string]any{"attendance.holiday_clock_policy": "bogus"})["attendance.holiday_clock_policy"]; got != "reject_unless_overtime_approved" {
+		t.Errorf("an invalid stored value falls back to the default, got %v", got)
+	}
+}

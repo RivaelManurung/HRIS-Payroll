@@ -37,6 +37,8 @@ type Server struct {
 	// CORSOrigins is the browser origin allowlist (CORS_ALLOWED_ORIGINS).
 	CORSOrigins  []string
 	loginLimiter *attemptLimiter
+	// Clock overrides the current time for attendance guards; nil means time.Now. Only tests set it.
+	Clock func() time.Time
 }
 
 func NewServer(db *sql.DB) *Server {
@@ -628,6 +630,19 @@ func (s *Server) HandleCalculatePayroll(w http.ResponseWriter, r *http.Request) 
 	settingsCfg := rules.Settings
 	absenceEnabled, _ := settingsCfg["attendance.absence_deduction_enabled"].(bool)
 	loanCapPercent := num(settingsCfg, "loan.max_deduction_percent")
+	if absenceEnabled {
+		for year := apStart.Year(); year <= apEnd.Year(); year++ {
+			n, err := holidayCountForYear(tx, claims.CompanyID, year)
+			if err != nil {
+				internalError(w, r, err)
+				return
+			}
+			if n == 0 {
+				writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf("Kalender libur tahun %d belum diisi. Potongan tidak hadir akan menganggap semua hari libur sebagai alpa. Isi kalender di menu Kehadiran > Kalender libur, atau matikan potongan tidak hadir.", year))
+				return
+			}
+		}
+	}
 
 	// Snapshot every active employee into this period once. Recalculating must reuse the snapshot, never add another copy:
 	// a second copy would make the employee appear twice in the run and double their pay.
@@ -678,7 +693,7 @@ func (s *Server) HandleCalculatePayroll(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	inputs, err := loadPeriodInputs(tx, periodWindow{CompanyID: claims.CompanyID, PeriodID: periodID, Start: apStart, End: apEnd, Year: periodYear, Month: periodMonth}, settingsCfg, absenceEnabled)
+	inputs, err := loadPeriodInputs(tx, periodWindow{CompanyID: claims.CompanyID, PeriodID: periodID, Start: apStart, End: apEnd, Year: periodYear, Month: periodMonth, Now: s.now()}, settingsCfg, absenceEnabled)
 	if err != nil {
 		internalError(w, r, err)
 		return
@@ -1245,7 +1260,7 @@ func (s *Server) HandlePortalSubmitLeave(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Fetch holidays for working day counting
-	holidayRows, err := s.DB.Query(`SELECT date FROM holidays WHERE (company_id = $1 OR company_id IS NULL)`, claims.CompanyID)
+	holidayRows, err := s.DB.Query(`SELECT date FROM holidays WHERE is_active AND (company_id = $1 OR company_id IS NULL)`, claims.CompanyID)
 	if err != nil {
 		internalError(w, r, err)
 		return

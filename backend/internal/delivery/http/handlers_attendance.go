@@ -3,6 +3,7 @@ package http
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -39,23 +40,39 @@ type shiftRow struct {
 	Grace   int    `json:"grace_minutes"`
 	Default bool   `json:"is_default"`
 	Active  bool   `json:"is_active"`
-	startM  int
-	endM    int
+	// Overnight shifts end the next day; UsesDefaultGrace means Grace comes from the company setting.
+	Overnight        bool `json:"overnight"`
+	UsesDefaultGrace bool `json:"uses_default_grace"`
+	startM           int
+	endM             int
 }
 
 // shiftFor returns the shift in force for an employee on a date: the latest assignment, else the company default.
-func (s *Server) shiftFor(companyID, ext string, date time.Time) (shiftRow, error) {
+// With activeOnly a deactivated shift counts as no shift (sql.ErrNoRows), which clocking turns into NO_SHIFT.
+func (s *Server) shiftFor(companyID, ext string, date time.Time, activeOnly bool) (shiftRow, error) {
 	var sh shiftRow
+	var grace sql.NullInt64
 	err := s.DB.QueryRow(`
 		SELECT sh.id::text, sh.name, sh.start_min, sh.end_min, sh.grace_min, sh.is_default, sh.is_active
 		FROM shifts sh
-		WHERE sh.company_id = $1 AND sh.id = COALESCE(
+		WHERE sh.company_id = $1 AND (NOT $4 OR sh.is_active) AND sh.id = COALESCE(
 			(SELECT a.shift_id FROM shift_assignments a WHERE a.company_id = $1 AND a.employee_external_id = $2 AND a.effective_from <= $3
 			 ORDER BY a.effective_from DESC LIMIT 1),
-			(SELECT d.id FROM shifts d WHERE d.company_id = $1 AND d.is_default))`, companyID, ext, date).
-		Scan(&sh.ID, &sh.Name, &sh.startM, &sh.endM, &sh.Grace, &sh.Default, &sh.Active)
+			(SELECT d.id FROM shifts d WHERE d.company_id = $1 AND d.is_default))`, companyID, ext, date, activeOnly).
+		Scan(&sh.ID, &sh.Name, &sh.startM, &sh.endM, &grace, &sh.Default, &sh.Active)
 	sh.Start, sh.End = clockText(sh.startM), clockText(sh.endM)
+	sh.Overnight = sh.endM <= sh.startM
+	sh.UsesDefaultGrace = !grace.Valid
+	sh.Grace = s.effectiveGrace(companyID, grace)
 	return sh, err
+}
+
+// effectiveGrace is the shift's own tolerance, or the company setting when the shift leaves it empty.
+func (s *Server) effectiveGrace(companyID string, own sql.NullInt64) int {
+	if own.Valid {
+		return int(own.Int64)
+	}
+	return int(num(s.loadSettings(companyID), "attendance.late_grace_min"))
 }
 
 func (s *Server) isWorkday(companyID string, date time.Time) (bool, error) {
@@ -65,7 +82,7 @@ func (s *Server) isWorkday(companyID string, date time.Time) (bool, error) {
 		return false, nil
 	}
 	var holiday bool
-	err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM holidays WHERE date = $1 AND (company_id IS NULL OR company_id = $2))`, date, companyID), &holiday)
+	err := scanOptional(s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM holidays WHERE date = $1 AND is_active AND (company_id IS NULL OR company_id = $2))`, date, companyID), &holiday)
 	return !holiday, err
 }
 
@@ -80,67 +97,18 @@ type recordView struct {
 	Note       string `json:"note"`
 }
 
-func recordFrom(date time.Time, in, out sql.NullTime, late, early int, source, note string) recordView {
+func recordFrom(date time.Time, in, out sql.NullTime, late, early int, source, note string, loc *time.Location) recordView {
 	v := recordView{Date: date.Format(dateLayout), Late: late, EarlyLeave: early, Source: source, Note: note}
 	if in.Valid {
-		v.ClockIn = in.Time.In(jakarta()).Format("15:04")
+		v.ClockIn = in.Time.In(loc).Format("15:04")
 	}
 	if out.Valid {
-		v.ClockOut = out.Time.In(jakarta()).Format("15:04")
+		v.ClockOut = out.Time.In(loc).Format("15:04")
 	}
 	if in.Valid && out.Valid {
 		v.Worked = attendance.WorkedMinutes(in.Time, out.Time)
 	}
 	return v
-}
-
-func (s *Server) HandlePortalClock(w http.ResponseWriter, r *http.Request) {
-	claims, _ := r.Context().Value(UserContextKey).(*auth.Claims)
-	if claims.EmployeeExternalID == "" {
-		writeError(w, http.StatusForbidden, "Akun ini tidak terhubung ke data karyawan")
-		return
-	}
-	now := time.Now()
-	date := localDate(now)
-	shift, err := s.shiftFor(claims.CompanyID, claims.EmployeeExternalID, date)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Shift belum diatur")
-		return
-	}
-	nowMin := attendance.MinutesOfDay(now, jakarta())
-
-	action := chi.URLParam(r, "action")
-	if action != "in" && action != "out" {
-		writeError(w, http.StatusNotFound, "Aksi tidak dikenal")
-		return
-	}
-	if action == "in" {
-		res, err := s.DB.Exec(`INSERT INTO attendance_records (company_id, employee_external_id, work_date, clock_in, late_minutes, source)
-			VALUES ($1, $2, $3, $4, $5, 'self') ON CONFLICT (company_id, employee_external_id, work_date) DO NOTHING`,
-			claims.CompanyID, claims.EmployeeExternalID, date, now, attendance.LateMinutes(nowMin, shift.startM, shift.Grace))
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "Gagal mencatat absen masuk")
-			return
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			writeError(w, http.StatusConflict, "Anda sudah absen masuk hari ini")
-			return
-		}
-		writeJSON(w, http.StatusCreated, map[string]string{"message": "Absen masuk tercatat"})
-		return
-	}
-	res, err := s.DB.Exec(`UPDATE attendance_records SET clock_out = $4, early_leave_minutes = $5, updated_at = CURRENT_TIMESTAMP
-		WHERE company_id = $1 AND employee_external_id = $2 AND work_date = $3 AND clock_in IS NOT NULL AND clock_out IS NULL`,
-		claims.CompanyID, claims.EmployeeExternalID, date, now, attendance.EarlyLeaveMinutes(nowMin, shift.endM))
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal mencatat absen pulang")
-		return
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		writeError(w, http.StatusConflict, "Belum absen masuk, atau absen pulang sudah tercatat")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"message": "Absen pulang tercatat"})
 }
 
 func monthRange(month string) (time.Time, time.Time, bool) {
@@ -151,7 +119,7 @@ func monthRange(month string) (time.Time, time.Time, bool) {
 	return t, t.AddDate(0, 1, -1), true
 }
 
-func (s *Server) queryRecords(companyID, ext string, from, to time.Time) []recordView {
+func (s *Server) queryRecords(companyID, ext string, from, to time.Time, loc *time.Location) []recordView {
 	rows, err := s.DB.Query(`SELECT work_date, clock_in, clock_out, late_minutes, early_leave_minutes, source, COALESCE(note, '')
 		FROM attendance_records WHERE company_id = $1 AND employee_external_id = $2 AND work_date BETWEEN $3 AND $4 ORDER BY work_date DESC`, companyID, ext, from, to)
 	out := []recordView{}
@@ -165,50 +133,94 @@ func (s *Server) queryRecords(companyID, ext string, from, to time.Time) []recor
 		var late, early int
 		var source, note string
 		if rows.Scan(&d, &in, &outT, &late, &early, &source, &note) == nil {
-			out = append(out, recordFrom(d, in, outT, late, early, source, note))
+			out = append(out, recordFrom(d, in, outT, late, early, source, note, loc))
 		}
 	}
 	return out
 }
 
+type calendarMark struct {
+	Date  string `json:"date"`
+	Kind  string `json:"kind"` // holiday or leave
+	Label string `json:"label"`
+}
+
+// calendarMarks lists the holidays and approved leave days of an employee inside a month, so the history can show
+// why a day has no clock record.
+func (s *Server) calendarMarks(companyID, ext string, from, to time.Time) []calendarMark {
+	marks := []calendarMark{}
+	rows, err := s.DB.Query(`SELECT date, name FROM holidays WHERE is_active AND date BETWEEN $1 AND $2 AND (company_id IS NULL OR company_id = $3) ORDER BY date`, from, to, companyID)
+	if err == nil {
+		for rows.Next() {
+			var d time.Time
+			var name string
+			if rows.Scan(&d, &name) == nil {
+				marks = append(marks, calendarMark{Date: d.Format(dateLayout), Kind: "holiday", Label: name})
+			}
+		}
+		rows.Close()
+	}
+	lrows, err := s.DB.Query(`SELECT l.start_date, l.end_date, COALESCE(t.name, 'Cuti') FROM leave_requests l LEFT JOIN leave_types t ON t.id = l.leave_type_id
+		WHERE l.company_id = $1 AND l.employee_external_id = $2 AND l.status = 'approved' AND l.end_date >= $3 AND l.start_date <= $4`, companyID, ext, from, to)
+	if err == nil {
+		for lrows.Next() {
+			var start, end time.Time
+			var name string
+			if lrows.Scan(&start, &end, &name) != nil {
+				continue
+			}
+			for d := start; !d.After(end); d = d.AddDate(0, 0, 1) {
+				if !d.Before(from) && !d.After(to) {
+					marks = append(marks, calendarMark{Date: d.Format(dateLayout), Kind: "leave", Label: name})
+				}
+			}
+		}
+		lrows.Close()
+	}
+	return marks
+}
+
 func (s *Server) HandlePortalAttendance(w http.ResponseWriter, r *http.Request) {
 	claims, _ := r.Context().Value(UserContextKey).(*auth.Claims)
+	loc := s.companyZone(claims.CompanyID)
+	date := businessDate(s.now(), loc)
 	month := r.URL.Query().Get("month")
 	if month == "" {
-		month = localDate(time.Now()).Format("2006-01")
+		month = date.Format("2006-01")
 	}
 	from, to, ok := monthRange(month)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "Bulan tidak valid")
 		return
 	}
-	date := localDate(time.Now())
-	shift, _ := s.shiftFor(claims.CompanyID, claims.EmployeeExternalID, date)
-	today := s.queryRecords(claims.CompanyID, claims.EmployeeExternalID, date, date)
-	var current *recordView
-	if len(today) > 0 {
-		current = &today[0]
-	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"shift": shift, "today": current, "records": s.queryRecords(claims.CompanyID, claims.EmployeeExternalID, from, to)})
+	shift, _ := s.shiftFor(claims.CompanyID, claims.EmployeeExternalID, date, false)
+	current := s.loadRecordView(claims.CompanyID, claims.EmployeeExternalID, date, loc)
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"shift": shift, "today": current, "records": s.queryRecords(claims.CompanyID, claims.EmployeeExternalID, from, to, loc),
+		"marks": s.calendarMarks(claims.CompanyID, claims.EmployeeExternalID, from, to),
+	})
 }
 
 func (s *Server) HandleAttendanceEmployee(w http.ResponseWriter, r *http.Request) {
 	claims, _ := r.Context().Value(UserContextKey).(*auth.Claims)
+	loc := s.companyZone(claims.CompanyID)
 	month := r.URL.Query().Get("month")
 	if month == "" {
-		month = localDate(time.Now()).Format("2006-01")
+		month = businessDate(s.now(), loc).Format("2006-01")
 	}
 	from, to, ok := monthRange(month)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "Bulan tidak valid")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.queryRecords(claims.CompanyID, chi.URLParam(r, "ext"), from, to))
+	writeJSON(w, http.StatusOK, s.queryRecords(claims.CompanyID, chi.URLParam(r, "ext"), from, to, loc))
 }
 
 func (s *Server) HandleAttendanceDaily(w http.ResponseWriter, r *http.Request) {
 	claims, _ := r.Context().Value(UserContextKey).(*auth.Claims)
-	date := localDate(time.Now())
+	loc := s.companyZone(claims.CompanyID)
+	todayDate := businessDate(s.now(), loc)
+	date := todayDate
 	if q := r.URL.Query().Get("date"); q != "" {
 		d, err := time.Parse(dateLayout, q)
 		if err != nil {
@@ -222,7 +234,7 @@ func (s *Server) HandleAttendanceDaily(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
-	dayOver := date.Before(localDate(time.Now()))
+	dayOver := date.Before(todayDate)
 
 	listQuery := `
 		SELECT e.employee_external_id, e.name, COALESCE(e.department, ''), a.clock_in, a.clock_out, COALESCE(a.late_minutes, 0), COALESCE(a.early_leave_minutes, 0),
@@ -256,7 +268,7 @@ func (s *Server) HandleAttendanceDaily(w http.ResponseWriter, r *http.Request) {
 		}
 		status := attendance.Status(workday, leave, in.Valid, late, dayOver)
 		counts[status]++
-		v := recordFrom(date, in, out, late, early, "", "")
+		v := recordFrom(date, in, out, late, early, "", "", loc)
 		items = append(items, map[string]interface{}{
 			"employee_id": ext, "name": name, "department": dept, "status": status,
 			"clock_in": v.ClockIn, "clock_out": v.ClockOut, "late_minutes": late, "worked_minutes": v.Worked,
@@ -272,7 +284,7 @@ func (s *Server) HandleAttendanceTrend(w http.ResponseWriter, r *http.Request) {
 	if days < 1 || days > 90 {
 		days = 14
 	}
-	end := localDate(time.Now())
+	end := businessDate(s.now(), s.companyZone(claims.CompanyID))
 	out := []map[string]interface{}{}
 	for i := days - 1; i >= 0; i-- {
 		d := end.AddDate(0, 0, -i)
@@ -319,8 +331,9 @@ func (s *Server) HandleCorrectAttendance(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "Data tidak valid. Alasan koreksi wajib diisi.")
 		return
 	}
+	loc := s.companyZone(claims.CompanyID)
 	date, err := time.Parse(dateLayout, in.Date)
-	if err != nil || date.After(localDate(time.Now())) {
+	if err != nil || date.After(businessDate(s.now(), loc)) {
 		writeError(w, http.StatusBadRequest, "Tanggal tidak valid atau di masa depan")
 		return
 	}
@@ -332,8 +345,8 @@ func (s *Server) HandleCorrectAttendance(w http.ResponseWriter, r *http.Request)
 	outMin := -1
 	if in.ClockOut != "" {
 		m, err := attendance.ParseClock(in.ClockOut)
-		if err != nil || m < inMin {
-			writeError(w, http.StatusBadRequest, "Jam pulang tidak valid atau lebih awal dari jam masuk")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "Jam pulang tidak valid")
 			return
 		}
 		outMin = m
@@ -348,33 +361,88 @@ func (s *Server) HandleCorrectAttendance(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "Karyawan aktif tidak ditemukan")
 		return
 	}
-	shift, err := s.shiftFor(claims.CompanyID, in.EmployeeID, date)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Shift belum diatur")
+	shift, err := s.shiftForCorrection(claims.CompanyID, in.EmployeeID, date)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusUnprocessableEntity, "Karyawan belum memiliki jadwal shift pada tanggal itu. Atur shift terlebih dahulu.")
 		return
 	}
-	at := func(min int) time.Time {
-		y, m, d := date.Date()
-		return time.Date(y, m, d, min/60, min%60, 0, 0, jakarta())
+	if err != nil {
+		internalError(w, r, err)
+		return
 	}
+	start, end := shift.Span(date, loc)
+	y, m, d := date.Date()
+	clockIn := time.Date(y, m, d, inMin/60, inMin%60, 0, 0, loc)
 	var out interface{}
 	early := 0
 	if outMin >= 0 {
-		out = at(outMin)
-		early = attendance.EarlyLeaveMinutes(outMin, shift.endM)
+		clockOut := time.Date(y, m, d, outMin/60, outMin%60, 0, 0, loc)
+		if clockOut.Before(clockIn) && shift.Overnight() {
+			clockOut = clockOut.AddDate(0, 0, 1)
+		}
+		if clockOut.Before(clockIn) {
+			writeError(w, http.StatusBadRequest, "Jam pulang lebih awal dari jam masuk")
+			return
+		}
+		out = clockOut
+		early = attendance.EarlyAt(clockOut, end)
 	}
-	if _, err := s.DB.Exec(`
-		INSERT INTO attendance_records (company_id, employee_external_id, work_date, clock_in, clock_out, late_minutes, early_leave_minutes, source, note, corrected_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'correction', $8, $9)
-		ON CONFLICT (company_id, employee_external_id, work_date) DO UPDATE SET clock_in = EXCLUDED.clock_in, clock_out = EXCLUDED.clock_out,
-			late_minutes = EXCLUDED.late_minutes, early_leave_minutes = EXCLUDED.early_leave_minutes, source = 'correction', note = EXCLUDED.note,
-			corrected_by = EXCLUDED.corrected_by, updated_at = CURRENT_TIMESTAMP`,
-		claims.CompanyID, in.EmployeeID, date, at(inMin), out, attendance.LateMinutes(inMin, shift.startM, shift.Grace), early, strings.TrimSpace(in.Reason), claims.UserID); err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal menyimpan koreksi")
+	tx, err := s.DB.Begin()
+	if err != nil {
+		internalError(w, r, err)
 		return
 	}
-	RecordAuditLog(s.DB, claims.UserID, "CORRECT_ATTENDANCE", "Employee", in.EmployeeID, map[string]interface{}{"date": in.Date, "reason": strings.TrimSpace(in.Reason)}, r.RemoteAddr)
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
+		INSERT INTO attendance_records (company_id, employee_external_id, work_date, clock_in, clock_out, late_minutes, early_leave_minutes, source, note, corrected_by,
+			shift_id, shift_start_min, shift_end_min, shift_grace_min)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 'correction', $8, $9, NULLIF($10, '')::uuid, $11, $12, $13)
+		ON CONFLICT (company_id, employee_external_id, work_date) DO UPDATE SET clock_in = EXCLUDED.clock_in, clock_out = EXCLUDED.clock_out,
+			late_minutes = EXCLUDED.late_minutes, early_leave_minutes = EXCLUDED.early_leave_minutes, source = 'correction', note = EXCLUDED.note,
+			corrected_by = EXCLUDED.corrected_by, shift_id = EXCLUDED.shift_id, shift_start_min = EXCLUDED.shift_start_min,
+			shift_end_min = EXCLUDED.shift_end_min, shift_grace_min = EXCLUDED.shift_grace_min, updated_at = CURRENT_TIMESTAMP`,
+		claims.CompanyID, in.EmployeeID, date, clockIn, out, attendance.LateAt(clockIn, start, shift.GraceMin), early, strings.TrimSpace(in.Reason), claims.UserID,
+		shift.ID, shift.StartMin, shift.EndMin, shift.GraceMin); err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if err := RecordAuditLogTx(tx, claims.UserID, "CORRECT_ATTENDANCE", "Employee", in.EmployeeID, map[string]interface{}{"date": in.Date, "reason": strings.TrimSpace(in.Reason)}, r.RemoteAddr); err != nil {
+		internalError(w, r, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		internalError(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"message": "Koreksi kehadiran disimpan"})
+}
+
+// shiftForCorrection keeps the copy stored on an existing record while the employee is still on the same shift (so
+// editing the shift never rewrites history), and switches to the shift now in force when the employee was moved to
+// another one. A deactivated shift still counts, because HR may correct days from before it was retired.
+func (s *Server) shiftForCorrection(companyID, ext string, date time.Time) (attendance.Shift, error) {
+	var id sql.NullString
+	var startM, endM, graceM sql.NullInt64
+	err := s.DB.QueryRow(`SELECT shift_id::text, shift_start_min, shift_end_min, shift_grace_min FROM attendance_records
+		WHERE company_id = $1 AND employee_external_id = $2 AND work_date = $3`, companyID, ext, date).Scan(&id, &startM, &endM, &graceM)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return attendance.Shift{}, err
+	}
+	var snapshot *attendance.Shift
+	if err == nil && startM.Valid && endM.Valid && graceM.Valid {
+		snapshot = &attendance.Shift{ID: id.String, StartMin: int(startM.Int64), EndMin: int(endM.Int64), GraceMin: int(graceM.Int64)}
+	}
+	current, err := s.shiftFor(companyID, ext, date, false)
+	if errors.Is(err, sql.ErrNoRows) && snapshot != nil {
+		return *snapshot, nil
+	}
+	if err != nil {
+		return attendance.Shift{}, err
+	}
+	if snapshot != nil && snapshot.ID == current.ID {
+		return *snapshot, nil
+	}
+	return *current.domain(), nil
 }
 
 func (s *Server) HandleListShifts(w http.ResponseWriter, r *http.Request) {
@@ -385,11 +453,19 @@ func (s *Server) HandleListShifts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rows.Close()
+	defaultGrace := int(num(s.loadSettings(claims.CompanyID), "attendance.late_grace_min"))
 	list := []shiftRow{}
 	for rows.Next() {
 		var sh shiftRow
-		if rows.Scan(&sh.ID, &sh.Name, &sh.startM, &sh.endM, &sh.Grace, &sh.Default, &sh.Active) == nil {
+		var grace sql.NullInt64
+		if rows.Scan(&sh.ID, &sh.Name, &sh.startM, &sh.endM, &grace, &sh.Default, &sh.Active) == nil {
 			sh.Start, sh.End = clockText(sh.startM), clockText(sh.endM)
+			sh.Overnight = sh.endM <= sh.startM
+			sh.UsesDefaultGrace = !grace.Valid
+			sh.Grace = defaultGrace
+			if grace.Valid {
+				sh.Grace = int(grace.Int64)
+			}
 			list = append(list, sh)
 		}
 	}
@@ -402,7 +478,7 @@ func (s *Server) saveShift(w http.ResponseWriter, r *http.Request, id string) {
 		Name    string `json:"name"`
 		Start   string `json:"start"`
 		End     string `json:"end"`
-		Grace   int    `json:"grace_minutes"`
+		Grace   *int   `json:"grace_minutes"` // nil keeps the shift on the company default tolerance
 		Default bool   `json:"is_default"`
 		Active  *bool  `json:"is_active"`
 	}
@@ -410,11 +486,15 @@ func (s *Server) saveShift(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusBadRequest, "Data tidak valid")
 		return
 	}
+	var grace sql.NullInt64
+	if in.Grace != nil {
+		grace = sql.NullInt64{Int64: int64(*in.Grace), Valid: true}
+	}
 	startM, e1 := attendance.ParseClock(in.Start)
 	endM, e2 := attendance.ParseClock(in.End)
 	in.Name = strings.TrimSpace(in.Name)
-	if e1 != nil || e2 != nil || endM <= startM || in.Name == "" || len(in.Name) > 100 || in.Grace < 0 || in.Grace > 120 {
-		writeError(w, http.StatusBadRequest, "Nama, jam mulai (sebelum jam selesai), dan toleransi 0-120 menit wajib valid")
+	if e1 != nil || e2 != nil || endM == startM || in.Name == "" || len(in.Name) > 100 || (in.Grace != nil && (*in.Grace < 0 || *in.Grace > 120)) {
+		writeError(w, http.StatusBadRequest, "Nama, jam mulai dan jam selesai (tidak boleh sama; jam selesai lebih awal berarti shift berakhir keesokan harinya), dan toleransi 0-120 menit wajib valid")
 		return
 	}
 	active := true
@@ -435,11 +515,11 @@ func (s *Server) saveShift(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	if id == "" {
 		err = tx.QueryRow(`INSERT INTO shifts (id, company_id, name, start_min, end_min, grace_min, is_default, is_active)
-			VALUES (uuid_generate_v4(), $1, $2, $3, $4, $5, $6, $7) RETURNING id::text`, claims.CompanyID, in.Name, startM, endM, in.Grace, in.Default, active).Scan(&id)
+			VALUES (uuid_generate_v4(), $1, $2, $3, $4, $5, $6, $7) RETURNING id::text`, claims.CompanyID, in.Name, startM, endM, grace, in.Default, active).Scan(&id)
 	} else {
 		var res sql.Result
 		res, err = tx.Exec(`UPDATE shifts SET name = $1, start_min = $2, end_min = $3, grace_min = $4, is_default = CASE WHEN $5 THEN TRUE ELSE is_default END, is_active = $6
-			WHERE id = $7::uuid AND company_id = $8`, in.Name, startM, endM, in.Grace, in.Default, active, id, claims.CompanyID)
+			WHERE id = $7::uuid AND company_id = $8`, in.Name, startM, endM, grace, in.Default, active, id, claims.CompanyID)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n == 0 {
 				writeError(w, http.StatusNotFound, "Shift tidak ditemukan")

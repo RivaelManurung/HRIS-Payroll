@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"sistem-payroll/backend/internal/domain/attendance"
 	"sistem-payroll/backend/internal/domain/company"
 	"sistem-payroll/backend/internal/infrastructure/auth"
 )
@@ -19,13 +20,15 @@ type companyBody struct {
 	Email     string `json:"email"`
 	NPWP      string `json:"npwp"`
 	Website   string `json:"website"`
+	// Timezone is an IANA zone name; an empty value on update keeps the stored one.
+	Timezone string `json:"timezone"`
 }
 
 func (s *Server) loadCompany(id string) (companyBody, error) {
 	var b companyBody
 	b.ID = id
-	err := s.DB.QueryRow(`SELECT code, name, COALESCE(legal_name, ''), COALESCE(address, ''), COALESCE(city, ''), COALESCE(phone, ''), COALESCE(email, ''), COALESCE(npwp, ''), COALESCE(website, '')
-		FROM companies WHERE id = $1`, id).Scan(&b.Code, &b.Name, &b.LegalName, &b.Address, &b.City, &b.Phone, &b.Email, &b.NPWP, &b.Website)
+	err := s.DB.QueryRow(`SELECT code, name, COALESCE(legal_name, ''), COALESCE(address, ''), COALESCE(city, ''), COALESCE(phone, ''), COALESCE(email, ''), COALESCE(npwp, ''), COALESCE(website, ''), timezone
+		FROM companies WHERE id = $1`, id).Scan(&b.Code, &b.Name, &b.LegalName, &b.Address, &b.City, &b.Phone, &b.Email, &b.NPWP, &b.Website, &b.Timezone)
 	return b, err
 }
 
@@ -70,13 +73,20 @@ func (s *Server) HandleUpdateCompany(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := s.DB.Exec(`UPDATE companies SET name = $1, legal_name = NULLIF($2, ''), address = NULLIF($3, ''), city = NULLIF($4, ''), phone = NULLIF($5, ''), email = NULLIF($6, ''),
+	zone := strings.TrimSpace(in.Timezone)
+	if zone != "" {
+		if _, err := attendance.LoadZone(zone); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if _, err := s.DB.Exec(`UPDATE companies SET timezone = COALESCE(NULLIF($10, ''), timezone), name = $1, legal_name = NULLIF($2, ''), address = NULLIF($3, ''), city = NULLIF($4, ''), phone = NULLIF($5, ''), email = NULLIF($6, ''),
 		npwp = NULLIF($7, ''), website = NULLIF($8, ''), updated_at = CURRENT_TIMESTAMP WHERE id = $9`,
-		p.Name, p.LegalName, p.Address, p.City, p.Phone, p.Email, p.NPWP, p.Website, c.CompanyID); err != nil {
+		p.Name, p.LegalName, p.Address, p.City, p.Phone, p.Email, p.NPWP, p.Website, c.CompanyID, zone); err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal menyimpan profil perusahaan")
 		return
 	}
-	RecordAuditLog(s.DB, c.UserID, "UPDATE_COMPANY_PROFILE", "Company", c.CompanyID, map[string]interface{}{"name": p.Name}, r.RemoteAddr)
+	RecordAuditLog(s.DB, c.UserID, "UPDATE_COMPANY_PROFILE", "Company", c.CompanyID, map[string]interface{}{"name": p.Name, "timezone": zone}, r.RemoteAddr)
 	writeJSON(w, http.StatusOK, map[string]string{"message": "Profil perusahaan disimpan"})
 }
 

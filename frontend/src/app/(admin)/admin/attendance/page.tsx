@@ -10,6 +10,7 @@ import { apiFetch, getAuthUser } from "@/lib/api";
 import { can, P } from "@/lib/roles";
 import { ATTENDANCE_STATUS, minutesText } from "@/components/app/attendance-meta";
 import { DatePicker } from "@/components/app/date-picker";
+import { HolidaysTab } from "@/components/app/holidays-tab";
 import { StatTile } from "@/components/app/dashboard/stat-tile";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,6 +30,8 @@ interface Shift {
   start: string;
   end: string;
   grace_minutes: number;
+  uses_default_grace: boolean;
+  overnight: boolean;
   is_default: boolean;
   is_active: boolean;
 }
@@ -123,8 +126,8 @@ function ShiftsTab({ canManage }: { canManage: boolean }) {
               return (
                 <TableRow key={s.id} tabIndex={0} onClick={go} onKeyDown={(e) => e.key === "Enter" && go()} className={canManage ? "cursor-pointer focus-visible:outline-none focus-visible:bg-accent" : ""}>
                   <TableCell className="font-medium text-foreground">{s.name}{s.is_default && <Badge variant="outline" className="ml-2 text-sm font-medium">Bawaan</Badge>}</TableCell>
-                  <TableCell>{s.start} - {s.end}</TableCell>
-                  <TableCell>{s.grace_minutes} menit</TableCell>
+                  <TableCell>{s.start} - {s.end}{s.overnight ? " (berakhir keesokan harinya)" : ""}</TableCell>
+                  <TableCell>{s.grace_minutes} menit{s.uses_default_grace ? " (bawaan perusahaan)" : ""}</TableCell>
                   <TableCell>{s.is_active ? "Aktif" : "Nonaktif"}</TableCell>
                 </TableRow>
               );
@@ -138,18 +141,21 @@ function ShiftsTab({ canManage }: { canManage: boolean }) {
 
 function Content() {
   const router = useRouter();
-  const tab = useSearchParams().get("tab") === "shifts" ? "shifts" : "daily";
+  const tabParam = useSearchParams().get("tab");
+  const tab = tabParam === "shifts" || tabParam === "holidays" ? tabParam : "daily";
   const canManage = can(getAuthUser(), P.attendanceManage);
   return (
     <div className="w-full space-y-4">
       <h2 className="text-xl font-semibold tracking-tight text-foreground">Kehadiran</h2>
-      <Tabs value={tab} onValueChange={(v) => router.replace(v === "shifts" ? "/admin/attendance?tab=shifts" : "/admin/attendance")}>
+      <Tabs value={tab} onValueChange={(v) => router.replace(v === "daily" ? "/admin/attendance" : `/admin/attendance?tab=${v}`)}>
         <TabsList>
           <TabsTrigger value="daily">Harian</TabsTrigger>
           <TabsTrigger value="shifts">Shift</TabsTrigger>
+          <TabsTrigger value="holidays">Kalender libur</TabsTrigger>
         </TabsList>
         <TabsContent value="daily" className="mt-4"><DailyTab /></TabsContent>
         <TabsContent value="shifts" className="mt-4"><ShiftsTab canManage={canManage} /></TabsContent>
+        <TabsContent value="holidays" className="mt-4"><HolidaysTab canManage={canManage} /></TabsContent>
       </Tabs>
     </div>
   );

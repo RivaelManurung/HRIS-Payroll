@@ -35,6 +35,7 @@ type env struct {
 	t      *testing.T
 	db     *sql.DB
 	router http.Handler
+	srv    *deliveryHttp.Server
 }
 
 // Runs against TEST_DATABASE_URL only, and only when the name ends in _test.
@@ -81,7 +82,8 @@ func newEnv(t *testing.T) *env {
 	}
 	resetRBAC(t, db)
 	t.Cleanup(func() { db.Close() })
-	return &env{t: t, db: db, router: deliveryHttp.NewServer(db).SetupRouter()}
+	srv := deliveryHttp.NewServer(db)
+	return &env{t: t, db: db, router: srv.SetupRouter(), srv: srv}
 }
 
 func (e *env) call(a actor, method, path string, body interface{}) (int, map[string]interface{}) {

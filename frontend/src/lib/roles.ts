@@ -148,6 +148,8 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
     key: "attendance", title: "Kehadiran dan cuti", text: "Jam kerja dan aturan yang menghubungkan kehadiran dengan payroll.",
     entries: [
       { title: "Shift kerja", text: "Jam masuk, jam pulang, toleransi terlambat, dan penugasan shift.", href: "/admin/attendance?tab=shifts", anyOf: [P.attendanceView] },
+      { title: "Kalender libur", text: "Libur nasional, cuti bersama, dan libur perusahaan. Dipakai penjaga absen dan hitungan hari kerja payroll.", href: "/admin/attendance?tab=holidays", anyOf: [P.attendanceView] },
+      { title: "Aturan absen", text: "Jendela absen masuk dan pulang, jarak minimum, toleransi, dan absen di hari libur ada pada parameter kelompok Kehadiran.", href: "/admin/settings", anyOf: [P.settingsView] },
       { title: "Jenis cuti", text: "Kuota, batas hari berturut-turut, cuti dibayar atau tidak, lampiran, dan status aktif.", href: "/admin/settings/leave-types", anyOf: [P.settingsView] },
       { title: "Potongan hari tidak hadir", text: "Aktifkan potongan gaji dan atur pembaginya di parameter perhitungan.", href: "/admin/settings", anyOf: [P.settingsView] },
     ],
@@ -236,6 +238,7 @@ const NAV: NavSection[] = [
       { name: "Kehadiran", href: "/admin/attendance", icon: Clock, anyOf: [P.attendanceView], children: [
         { name: "Rekap harian", href: "/admin/attendance" },
         { name: "Shift", href: "/admin/attendance?tab=shifts" },
+        { name: "Kalender libur", href: "/admin/attendance?tab=holidays" },
       ] },
       { name: "Cuti", href: "/admin/leave", icon: CalendarDays, anyOf: [P.leaveManage] },
       { name: "Hubungan Industrial", href: "/admin/discipline", icon: Scale, anyOf: [P.irView], children: [

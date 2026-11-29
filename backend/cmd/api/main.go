@@ -19,6 +19,9 @@ import (
 	"sistem-payroll/backend/internal/infrastructure/hardening"
 )
 
+// Company time zones are loaded by name; embedding the database keeps Asia/Makassar and Asia/Jayapura available in minimal images.
+import _ "time/tzdata"
+
 const (
 	readHeaderTimeout = 10 * time.Second
 	readTimeout       = 60 * time.Second

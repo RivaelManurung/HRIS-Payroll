@@ -17,19 +17,27 @@ const (
 	Decimal Type = "decimal" // up to 4 decimal places; percentages are stored as 2 for 2%
 	Money   Type = "money"   // whole rupiah
 	Text    Type = "text"    // short string checked against Definition.Pattern; empty means unset
+	Enum    Type = "enum"    // one of Definition.Options
 )
 
 type Definition struct {
-	Key     string  `json:"key"`
-	Label   string  `json:"label"`
-	Group   string  `json:"group"`
-	Type    Type    `json:"type"`
-	Unit    string  `json:"unit,omitempty"`
-	Default any     `json:"default"`
-	Min     float64 `json:"min"`
-	Max     float64 `json:"max"`
-	Help    string  `json:"help,omitempty"`
-	Pattern string  `json:"pattern,omitempty"`
+	Key     string   `json:"key"`
+	Label   string   `json:"label"`
+	Group   string   `json:"group"`
+	Type    Type     `json:"type"`
+	Unit    string   `json:"unit,omitempty"`
+	Default any      `json:"default"`
+	Min     float64  `json:"min"`
+	Max     float64  `json:"max"`
+	Help    string   `json:"help,omitempty"`
+	Pattern string   `json:"pattern,omitempty"`
+	Options []Option `json:"options,omitempty"`
+}
+
+// Option is one allowed value of an Enum setting with its display text.
+type Option struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
 }
 
 // Definitions is the registry: only keys listed here can be stored, so the UI and the API stay in step.
@@ -67,6 +75,17 @@ var Definitions = []Definition{
 	{Key: "ir.require_escalation", Label: "Wajib berjenjang (SP1 sebelum SP2, SP2 sebelum SP3)", Group: "Hubungan industrial", Type: Bool, Default: true},
 	{Key: "attendance.absence_deduction_enabled", Label: "Potong gaji untuk hari tidak hadir tanpa keterangan", Group: "Kehadiran", Type: Bool, Default: false,
 		Help: "Hari kerja tanpa absen dan tanpa cuti disetujui dipotong memakai pembagi potongan cuti tidak berbayar."},
+	{Key: "attendance.holiday_clock_policy", Label: "Absen di hari libur", Group: "Kehadiran", Type: Enum, Default: "reject_unless_overtime_approved",
+		Options: []Option{{"reject_unless_overtime_approved", "Tolak, kecuali lembur sudah disetujui"}, {"allow", "Izinkan"}},
+		Help:    "Berlaku untuk hari libur pada kalender. Hari di luar hari kerja (Minggu, atau Sabtu bila istirahat) selalu menunggu lembur yang disetujui."},
+	{Key: "attendance.clock_in_window_before_min", Label: "Absen masuk dibuka sebelum shift", Group: "Kehadiran", Type: Int, Unit: "menit", Default: 120, Min: 0, Max: 720,
+		Help: "Karyawan baru bisa absen masuk mulai sekian menit sebelum shift dimulai."},
+	{Key: "attendance.clock_out_window_after_min", Label: "Absen pulang ditutup setelah shift", Group: "Kehadiran", Type: Int, Unit: "menit", Default: 360, Min: 0, Max: 1440,
+		Help: "Setelah batas ini absen pulang ditolak dan harus dikoreksi HR."},
+	{Key: "attendance.min_work_minutes", Label: "Jarak minimum masuk ke pulang", Group: "Kehadiran", Type: Int, Unit: "menit", Default: 30, Min: 0, Max: 480,
+		Help: "Absen pulang ditolak bila belum sekian menit sejak absen masuk."},
+	{Key: "attendance.late_grace_min", Label: "Toleransi terlambat bawaan", Group: "Kehadiran", Type: Int, Unit: "menit", Default: 10, Min: 0, Max: 120,
+		Help: "Dipakai untuk shift yang tidak mengisi toleransi sendiri."},
 	{Key: "pipeline.allow_skip", Label: "Boleh melompati tahap pipeline", Group: "Rekrutmen", Type: Bool, Default: false,
 		Help: "Bila aktif, kandidat dapat dipindah ke tahap mana pun di depan, bukan hanya tahap berikutnya."},
 	{Key: "interview.peer_scores_visible", Label: "Pewawancara boleh melihat nilai pewawancara lain", Group: "Rekrutmen", Type: Bool, Default: false,
@@ -101,6 +120,14 @@ func Validate(key string, raw any) (any, error) {
 			return nil, fmt.Errorf("%s tidak sesuai format (hanya angka, 8-20 digit)", d.Label)
 		}
 		return str, nil
+	case Enum:
+		str, ok := raw.(string)
+		for _, o := range d.Options {
+			if ok && o.Value == str {
+				return str, nil
+			}
+		}
+		return nil, fmt.Errorf("%s tidak valid", d.Label)
 	case Bool:
 		b, ok := raw.(bool)
 		if !ok {
