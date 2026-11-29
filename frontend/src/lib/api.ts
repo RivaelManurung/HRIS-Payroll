@@ -1,3 +1,5 @@
+import { friendlyApiMessage, NETWORK_MESSAGE } from "@/lib/error-message";
+
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8088";
 
 export interface UserSession {
@@ -66,22 +68,29 @@ export async function apiFetch<T>(endpoint: string, options: RequestInit = {}): 
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(`${API_BASE_URL}${endpoint}`, {
-    ...options,
-    credentials: "include",
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE_URL}${endpoint}`, {
+      ...options,
+      credentials: "include",
+      headers,
+    });
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === "AbortError") throw cause;
+    throw new ApiError(NETWORK_MESSAGE, 0, "NETWORK");
+  }
 
   if (!res.ok) {
-    let errorMsg = `HTTP ${res.status}: ${res.statusText}`;
+    let serverMessage: string | undefined;
     let code: string | undefined;
     try {
       const errJson = await res.json();
-      if (errJson.error) errorMsg = errJson.error;
+      serverMessage = typeof errJson.error === "string" ? errJson.error : undefined;
       code = errJson.code;
     } catch {
-      // ignore
+      // the body is not JSON; the status alone decides the message
     }
+    const errorMsg = friendlyApiMessage(res.status, serverMessage);
     if (code === "PASSWORD_CHANGE_REQUIRED" && typeof window !== "undefined" && window.location.pathname !== PASSWORD_PAGE) {
       window.location.assign(PASSWORD_PAGE);
     }
