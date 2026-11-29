@@ -1,0 +1,116 @@
+// Command migrate manages the database schema and one-off production hardening.
+//
+//	go run ./cmd/migrate status
+//	go run ./cmd/migrate up
+//	go run ./cmd/migrate baseline          (database built by hand: record files as applied without running them)
+//	go run ./cmd/migrate harden-production [-force]
+//
+// DATABASE_URL is required; there is deliberately no default so a command never lands on the wrong database.
+package main
+
+import (
+	"context"
+	"database/sql"
+	"flag"
+	"fmt"
+	"os"
+	"time"
+
+	_ "github.com/lib/pq"
+	"sistem-payroll/backend/internal/infrastructure/dbmigrate"
+	"sistem-payroll/backend/internal/infrastructure/hardening"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+	}
+	cmd := os.Args[1]
+	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
+	dir := fs.String("dir", "migrations", "folder berisi berkas migrasi .sql")
+	force := fs.Bool("force", false, "harden-production: tetap jalan walau tidak ada pengguna aktif lain")
+	_ = fs.Parse(os.Args[2:])
+
+	url := os.Getenv("DATABASE_URL")
+	if url == "" {
+		fatal("DATABASE_URL wajib diisi")
+	}
+	db, err := sql.Open("postgres", url)
+	if err != nil {
+		fatal("gagal membuka database: %v", err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		fatal("database tidak dapat dihubungi: %v", err)
+	}
+
+	switch cmd {
+	case "status":
+		files := mustLoad(*dir)
+		st, err := dbmigrate.Statuses(ctx, db, files)
+		check(err)
+		bad := false
+		for _, s := range st {
+			fmt.Printf("%-40s %s\n", s.Version, s.State)
+			bad = bad || s.State == "changed" || s.State == "missing"
+		}
+		if bad {
+			os.Exit(1)
+		}
+	case "up":
+		ran, err := dbmigrate.Up(ctx, db, mustLoad(*dir))
+		check(err)
+		fmt.Printf("%d migrasi diterapkan\n", len(ran))
+		for _, v := range ran {
+			fmt.Println("  +", v)
+		}
+	case "baseline":
+		marked, err := dbmigrate.Baseline(ctx, db, mustLoad(*dir))
+		check(err)
+		fmt.Printf("%d migrasi ditandai sudah diterapkan (tidak dijalankan)\n", len(marked))
+	case "harden-production":
+		disabled, err := hardening.DisableDemoAccounts(ctx, db, *force)
+		check(err)
+		fmt.Printf("%d akun demo dinonaktifkan dan sesinya dicabut\n", len(disabled))
+		for _, e := range disabled {
+			fmt.Println("  -", e)
+		}
+		weak, err := hardening.FindWeakPasswordUsers(ctx, db)
+		check(err)
+		for _, u := range weak {
+			fmt.Printf("PERINGATAN: %s masih aktif dengan kata sandi lemah; reset kata sandinya\n", u.Email)
+		}
+		if len(weak) > 0 {
+			os.Exit(1)
+		}
+	default:
+		usage()
+	}
+}
+
+func mustLoad(dir string) []dbmigrate.File {
+	files, err := dbmigrate.Load(dir)
+	check(err)
+	if len(files) == 0 {
+		fatal("tidak ada berkas .sql di %s (jalankan dari folder backend atau pakai -dir)", dir)
+	}
+	return files
+}
+
+func check(err error) {
+	if err != nil {
+		fatal("%v", err)
+	}
+}
+
+func fatal(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, "GALAT: "+format+"\n", a...)
+	os.Exit(1)
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, "pemakaian: migrate <status|up|baseline|harden-production> [-dir migrations] [-force]")
+	os.Exit(2)
+}

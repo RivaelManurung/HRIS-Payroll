@@ -1,0 +1,5 @@
+ALTER TABLE offers
+    ADD COLUMN IF NOT EXISTS response_category VARCHAR(20),
+    ADD COLUMN IF NOT EXISTS response_note TEXT,
+    ADD COLUMN IF NOT EXISTS responded_by UUID REFERENCES users(id),
+    ADD COLUMN IF NOT EXISTS responded_at TIMESTAMP WITH TIME ZONE;
